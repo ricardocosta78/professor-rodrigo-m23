@@ -1,0 +1,10 @@
+{
+  "name": "Professor Rodrigo — ACFES M23 Matemática",
+  "short_name": "Prof. Rodrigo",
+  "description": "Preparação para o exame ACFES Maiores de 23 Anos — Matemática (UAb)",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07101e",
+  "theme_color": "#07101e",
+  "lang": "pt-PT"
+}

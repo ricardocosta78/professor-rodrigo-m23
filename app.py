@@ -510,6 +510,11 @@ def index():
     return render_template("index.html", voices=VOICES)
 
 
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "model": MODEL, "api_key_configured": bool(API_KEY)})
+
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
     data = request.get_json(silent=True) or {}
