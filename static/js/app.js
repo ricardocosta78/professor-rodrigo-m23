@@ -1,12 +1,41 @@
 /* ── STATE ── */
 let voiceKey        = localStorage.getItem("voice") || "pt_masculino_duarte";
+let voiceSpeed      = parseFloat(localStorage.getItem("voice_speed") || "1") || 1;
 let autoVoice       = localStorage.getItem("auto_voice") !== "false";
 let messages        = [];
+let uiMessages      = [];
 let uploadedText    = "";
 let uploadedName    = "";
 let uploadedIsText  = false;
 let isSending       = false;
+let currentTopic    = "Prova Geral";
 let sessionHistory  = loadHistory();
+
+const CHAPTERS = [
+  { id: "A. Estatística", label: "📊 A. Estatística", color: "#0e7490", promptKey: "tema_estatistica", keywords: /estatística|média|moda|mediana|frequênc|variância|desvio padrão|gráfico de barras/i },
+  { id: "B. Combinatória", label: "🎲 B. Combinatória", color: "#7c3aed", promptKey: "tema_combinatoria", keywords: /combinatóri|permutaç|arranj|combinaç|c\(n,\s*k\)|probabilidade|laplace|axiomátic/i },
+  { id: "C. Funções (1)", label: "📈 C. Funções (1)", color: "#b45309", promptKey: "tema_funcoes1", keywords: /função linear|declive|quadrática|parábola|vértice|resolvente|módulo|polinomi|trigonométric|seno|cosseno/i },
+  { id: "D. Sucessões", label: "🔢 D. Sucessões", color: "#15803d", promptKey: "tema_sucessoes", keywords: /sucess[õo]|monotonia|progress[ãa]o aritmética|progress[ãa]o geométrica|infinitésimo|convergent/i },
+  { id: "E. Funções (2)", label: "∂ E. Funções (2)", color: "#be123c", promptKey: "tema_funcoes2", keywords: /exponencial|logarítm|\\ln|ln\(|racional|derivad|regra da cadeia|reta tangente|limite de funç/i },
+];
+
+function inferTopicFromText(text) {
+  if (!text) return null;
+  if (/\bParte A\b/i.test(text) && /\bParte B\b/i.test(text)) return "Prova Geral";
+  let best = null;
+  let bestHits = 0;
+  for (const ch of CHAPTERS) {
+    const m = text.match(new RegExp(ch.keywords.source, "gi"));
+    const hits = m ? m.length : 0;
+    if (hits > bestHits) {
+      bestHits = hits;
+      best = ch.id;
+    }
+  }
+  return best;
+}
+
+const CHAT_STORAGE_KEY = "acfes_mat_chat_v1";
 
 const audio = document.getElementById("audioPlayer");
 
@@ -25,6 +54,41 @@ function loadHistory() {
   }
 }
 
+function saveChatState() {
+  try {
+    const payload = {
+      messages: messages.slice(-40),
+      uiMessages: uiMessages.slice(-60),
+    };
+    localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(payload));
+  } catch (e) {
+    console.warn("Não foi possível guardar a conversa no localStorage:", e);
+  }
+}
+
+function restoreChatState() {
+  try {
+    const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.uiMessages) || parsed.uiMessages.length === 0) {
+      return false;
+    }
+    messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+    uiMessages = parsed.uiMessages;
+    uiMessages.forEach(item => {
+      renderMessage(item.role, item.content, {
+        isSystemNotice: Boolean(item.isSystemNotice),
+        isGreeting: Boolean(item.isGreeting),
+        skipPersist: true,
+      });
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /* ── INIT ── */
 document.addEventListener("DOMContentLoaded", () => {
   const voiceSelect = document.getElementById("voiceSelect");
@@ -38,11 +102,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const autoToggle = document.getElementById("autoVoiceToggle");
   if (autoToggle) autoToggle.checked = autoVoice;
+  setVoiceSpeed(voiceSpeed, false);
   updateInputHint();
 
   renderPrograma();
+  renderFormulario();
   renderProgresso();
-  renderMessage("assistant", GREETING_TEXT);
+  initExamTimer();
+
+  if (!restoreChatState()) {
+    renderMessage("assistant", GREETING_TEXT, { isGreeting: true, skipPersist: true });
+  }
+});
+
+window.addEventListener("load", () => {
+  // Garante renderização KaTeX caso os scripts defer terminem após DOMContentLoaded
+  renderMathInNode(document.getElementById("messages"));
+  renderMathInNode(document.getElementById("formularioContent"));
 });
 
 /* ── SIDEBAR (MOBILE) ── */
@@ -58,7 +134,7 @@ function closeSidebar() {
 
 /* ── TABS ── */
 function setTab(tab) {
-  ["aula", "progresso", "programa"].forEach(t => {
+  ["aula", "formulario", "progresso", "programa"].forEach(t => {
     const pane = document.getElementById("tab" + cap(t));
     if (pane) pane.style.display = t === tab ? "flex" : "none";
   });
@@ -66,6 +142,7 @@ function setTab(tab) {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   });
   if (tab === "progresso") renderProgresso();
+  if (tab === "formulario") renderMathInNode(document.getElementById("formularioContent"));
 }
 
 function cap(s) {
@@ -78,6 +155,16 @@ function saveVoice(key) {
   localStorage.setItem("voice", key);
 }
 
+function setVoiceSpeed(speed, persist = true) {
+  const num = Number(speed);
+  voiceSpeed = [0.85, 1, 1.15].includes(num) ? num : 1;
+  if (persist) localStorage.setItem("voice_speed", String(voiceSpeed));
+  if (audio) audio.playbackRate = voiceSpeed;
+  document.querySelectorAll(".speed-btn").forEach(btn => {
+    btn.classList.toggle("active", Number(btn.dataset.speed) === voiceSpeed);
+  });
+}
+
 function saveAutoVoice(enabled) {
   autoVoice = Boolean(enabled);
   localStorage.setItem("auto_voice", String(autoVoice));
@@ -88,8 +175,8 @@ function updateInputHint() {
   const hint = document.getElementById("inputHint");
   if (!hint) return;
   hint.textContent = autoVoice
-    ? "Ctrl+Enter para enviar · A voz lê automaticamente as respostas do professor"
-    : "Ctrl+Enter para enviar · Leitura automática desativada (usa 🔊 Ouvir quando quiseres)";
+    ? "Enter para enviar (Shift+Enter nova linha) · A voz lê automaticamente as respostas do professor"
+    : "Enter para enviar (Shift+Enter nova linha) · Leitura automática desativada (usa 🔊 Ouvir quando quiseres)";
 }
 
 function testVoice() {
@@ -128,6 +215,7 @@ async function speakText(text, btnEl = null) {
 function playAudio(url, onErrorFallback = null) {
   stopAudio();
   audio.src = url + "?t=" + Date.now();
+  audio.playbackRate = voiceSpeed;
   audio.onended = () => setSpeaking(false);
   audio.onerror = () => {
     setSpeaking(false);
@@ -157,16 +245,23 @@ function resetConversation() {
   stopAudio();
   clearUpload();
   messages = [];
+  uiMessages = [];
+  localStorage.removeItem(CHAT_STORAGE_KEY);
   const container = document.getElementById("messages");
   if (container) container.innerHTML = "";
-  renderMessage("assistant", GREETING_TEXT);
+  renderMessage("assistant", GREETING_TEXT, { isGreeting: true, skipPersist: true });
   setTab("aula");
   closeSidebar();
 }
 
 /* ── MESSAGES (RENDERING SEPARADO DO HISTÓRICO DA API) ── */
 function renderMessage(role, content, options = {}) {
-  const { audioUrl = null, isSystemNotice = false } = options;
+  const { audioUrl = null, isSystemNotice = false, isGreeting = false, skipPersist = false } = options;
+
+  if (!skipPersist) {
+    uiMessages.push({ role, content, isSystemNotice, isGreeting });
+    saveChatState();
+  }
 
   const wrap = document.createElement("div");
   wrap.className = "msg-wrap" + (role === "user" ? " user" : "");
@@ -188,9 +283,35 @@ function renderMessage(role, content, options = {}) {
   const txt = document.createElement("div");
   txt.className = "msg-text";
   txt.innerHTML = formatMessage(content);
+  renderMathInNode(txt);
   bubble.appendChild(txt);
 
   if (role === "assistant" && !isSystemNotice) {
+    // Se for uma questão de Escolha Múltipla (A–E), mostra botões interativos
+    const mcLetters = !isGreeting ? detectMultipleChoiceOptions(content) : null;
+    if (mcLetters) {
+      const mcBar = document.createElement("div");
+      mcBar.className = "mc-options-bar";
+      const mcLabel = document.createElement("span");
+      mcLabel.className = "mc-label";
+      mcLabel.textContent = "Responder:";
+      mcBar.appendChild(mcLabel);
+
+      mcLetters.forEach(letter => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "mc-btn";
+        b.textContent = letter;
+        b.onclick = () => {
+          mcBar.querySelectorAll(".mc-btn").forEach(x => { x.disabled = true; });
+          b.classList.add("selected");
+          sendMessage(`A minha resposta é a opção ${letter}.`);
+        };
+        mcBar.appendChild(b);
+      });
+      bubble.appendChild(mcBar);
+    }
+
     const actions = document.createElement("div");
     actions.className = "msg-actions";
 
@@ -232,6 +353,41 @@ function renderMessage(role, content, options = {}) {
     actions.appendChild(btnOuvir);
     actions.appendChild(btnParar);
     actions.appendChild(btnPdf);
+
+    const btnCopy = document.createElement("button");
+    btnCopy.type = "button";
+    btnCopy.className = "msg-btn btn-subtle";
+    btnCopy.textContent = "📋 Copiar";
+    btnCopy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(content);
+        btnCopy.textContent = "✅ Copiado";
+        setTimeout(() => { btnCopy.textContent = "📋 Copiar"; }, 1800);
+      } catch {
+        alert("Não foi possível copiar automaticamente.");
+      }
+    };
+    actions.appendChild(btnCopy);
+
+    if (!isGreeting) {
+      const btnSimpler = document.createElement("button");
+      btnSimpler.type = "button";
+      btnSimpler.className = "msg-btn btn-quick";
+      btnSimpler.textContent = "🤔 Mais simples";
+      btnSimpler.onclick = () =>
+        sendMessage("Não percebi totalmente a última explicação. Podes explicar de forma ainda mais simples, passo a passo, com um exemplo do quotidiano?");
+
+      const btnAnother = document.createElement("button");
+      btnAnother.type = "button";
+      btnAnother.className = "msg-btn btn-quick";
+      btnAnother.textContent = "✏️ Outro exercício";
+      btnAnother.onclick = () =>
+        sendMessage("Dá-me outro exercício semelhante ao anterior para eu praticar mais (sem calculadora).");
+
+      actions.appendChild(btnSimpler);
+      actions.appendChild(btnAnother);
+    }
+
     bubble.appendChild(actions);
   }
 
@@ -252,14 +408,115 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function renderMathInNode(el) {
+  if (!el || typeof window.renderMathInElement !== "function") return;
+  try {
+    window.renderMathInElement(el, {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "\\[", right: "\\]", display: true },
+        { left: "\\(", right: "\\)", display: false },
+        { left: "$", right: "$", display: false },
+      ],
+      throwOnError: false,
+      strict: "ignore",
+    });
+  } catch (e) {
+    console.warn("KaTeX render warning:", e);
+  }
+}
+
+function formatInlineMarkdown(escapedLine) {
+  let out = escapedLine;
+  out = out.replace(/\[NOTA:([^\]]+)\]/g, '<span class="nota-inline">[NOTA:$1]</span>');
+  out = out.replace(/`([^`\n]+)`/g, '<code class="msg-code">$1</code>');
+  out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(^|[^\w*])\*([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>');
+  return out;
+}
+
+function renderMarkdownTable(tableLines) {
+  const parseCells = row =>
+    row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+
+  const headers = parseCells(tableLines[0]);
+  const bodyRows = tableLines.slice(2).map(parseCells);
+
+  const ths = headers.map(h => `<th>${formatInlineMarkdown(h)}</th>`).join("");
+  const trs = bodyRows
+    .map(cols => `<tr>${cols.map(c => `<td>${formatInlineMarkdown(c)}</td>`).join("")}</tr>`)
+    .join("");
+
+  return `<div class="table-scroll"><table class="msg-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+}
+
 function formatMessage(rawText) {
-  let text = escapeHtml(rawText);
-  text = text.replace(/^(===.+?===)$/gm, '<span class="section-head">$1</span>');
-  text = text.replace(/^(── .+──)$/gm, '<span class="section-head">$1</span>');
-  text = text.replace(/^(Passo \d+:)/gm, '<span class="step-head">$1</span>');
-  text = text.replace(/\[NOTA:([^\]]+)\]/g, '<span class="nota-inline">[NOTA:$1]</span>');
-  text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  return text;
+  // 1. Protege blocos LaTeX para evitar conflito com * e _ do markdown
+  const mathTokens = [];
+  const stashMath = match => {
+    const idx = mathTokens.length;
+    mathTokens.push(escapeHtml(match));
+    return `@@MATH_${idx}@@`;
+  };
+
+  let protectedText = String(rawText)
+    .replace(/\$\$[\s\S]+?\$\$/g, stashMath)
+    .replace(/\\\[[\s\S]+?\\\]/g, stashMath)
+    .replace(/\\\([\s\S]+?\\\)/g, stashMath)
+    .replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, stashMath);
+
+  // 2. Escapa HTML no texto normal (protege inequações < > e evita XSS)
+  const escaped = escapeHtml(protectedText);
+  const lines = escaped.split("\n");
+  const htmlParts = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Tabela Markdown (header + separator + linhas)
+    if (
+      trimmed.startsWith("|") &&
+      trimmed.endsWith("|") &&
+      i + 1 < lines.length &&
+      /^\|\s*[:\-]+[\s|:\-]*\|$/.test(lines[i + 1].trim())
+    ) {
+      const tableLines = [lines[i], lines[i + 1]];
+      i += 2;
+      while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
+        tableLines.push(lines[i]);
+        i++;
+      }
+      htmlParts.push(renderMarkdownTable(tableLines));
+      continue;
+    }
+
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      htmlParts.push('<hr class="msg-hr">');
+    } else if (/^\*{0,2}(===.+===)\*{0,2}$/.test(trimmed)) {
+      const clean = trimmed.replace(/^\*{0,2}|\*{0,2}$/g, "");
+      htmlParts.push(`<span class="section-head">${clean}</span>`);
+    } else if (/^\*{0,2}(── .+──)\*{0,2}$/.test(trimmed)) {
+      const clean = trimmed.replace(/^\*{0,2}|\*{0,2}$/g, "");
+      htmlParts.push(`<span class="section-head">${clean}</span>`);
+    } else if (/^#{1,4}\s+(.+)$/.test(trimmed)) {
+      const heading = trimmed.replace(/^#{1,4}\s+/, "");
+      htmlParts.push(`<span class="msg-h3">${formatInlineMarkdown(heading)}</span>`);
+    } else if (/^\*{0,2}(Passo \d+:)\*{0,2}(.*)$/.test(trimmed)) {
+      const m = trimmed.match(/^\*{0,2}(Passo \d+:)\*{0,2}(.*)$/);
+      const rest = m[2] ? " " + formatInlineMarkdown(m[2].trim()) : "";
+      htmlParts.push(`<span class="step-head">${m[1]}</span>${rest}`);
+    } else {
+      htmlParts.push(formatInlineMarkdown(line));
+    }
+    i++;
+  }
+
+  let result = htmlParts.join("\n");
+  // Restaura blocos LaTeX
+  result = result.replace(/@@MATH_(\d+)@@/g, (_, idx) => mathTokens[Number(idx)] || "");
+  return result;
 }
 
 /* ── SEND MESSAGE ── */
@@ -311,6 +568,9 @@ async function sendMessage(overrideText = null) {
   clearUpload();
 
   // Guarda o conteúdo real no histórico para contexto futuro e mostra o resumo no chat
+  const inferred = inferTopicFromText(userContent);
+  if (inferred) currentTopic = inferred;
+
   messages.push({ role: "user", content: userContent });
   renderMessage("user", displayText);
 
@@ -335,10 +595,11 @@ async function sendMessage(overrideText = null) {
     if (!res.ok || data.error) {
       // Remove a última mensagem user falhada para não ficar órfã no histórico
       messages.pop();
+      saveChatState();
       renderMessage(
         "assistant",
         "Erro: " + (data.error || `HTTP ${res.status}`) + " — Verifica a GROQ_API_KEY no ficheiro .env.",
-        { isSystemNotice: true }
+        { isSystemNotice: true, skipPersist: true }
       );
     } else {
       messages.push({ role: "assistant", content: data.text });
@@ -353,10 +614,11 @@ async function sendMessage(overrideText = null) {
   } catch (e) {
     showTyping(false);
     messages.pop();
+    saveChatState();
     renderMessage(
       "assistant",
       "Erro de ligação. Verifica se o servidor está a correr e o ficheiro .env tem a GROQ_API_KEY. 🔄",
-      { isSystemNotice: true }
+      { isSystemNotice: true, skipPersist: true }
     );
   } finally {
     isSending = false;
@@ -374,9 +636,12 @@ function extractAndRecordGrade(replyText) {
   const total = parseFloat(match[1].replace(",", "."));
   if (Number.isNaN(total) || total < 0 || total > 20) return;
 
+  const detectedTopic = inferTopicFromText(replyText) || currentTopic || "Prova Geral";
+
   const entry = {
     id: Date.now(),
     date: new Date().toLocaleDateString("pt-PT"),
+    topic: detectedTopic,
     total,
     max: 20,
     pct: Math.round((total / 20) * 100),
@@ -387,7 +652,7 @@ function extractAndRecordGrade(replyText) {
 }
 
 function handleKey(e) {
-  if (e.key === "Enter" && e.ctrlKey) {
+  if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendMessage();
   }
@@ -398,6 +663,119 @@ function setInputDisabled(dis) {
   const inp = document.getElementById("userInput");
   if (btn) btn.disabled = dis;
   if (inp) inp.disabled = dis;
+}
+
+/* ── DITADO POR MICROFONE (WEB SPEECH API + FALLBACK WHISPER /api/stt) ── */
+let speechRec = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let isRecording = false;
+
+function setMicState(recording, label = null) {
+  isRecording = recording;
+  const btn = document.getElementById("btnMic");
+  if (!btn) return;
+  btn.classList.toggle("recording", recording);
+  btn.textContent = label || (recording ? "⏹" : "🎤");
+  btn.title = recording ? "Parar gravação" : "Ditar pergunta por voz (PT)";
+}
+
+function appendDictatedText(text) {
+  const inp = document.getElementById("userInput");
+  if (!inp || !text) return;
+  const cur = inp.value.trim();
+  inp.value = cur ? `${cur} ${text.trim()}` : text.trim();
+  inp.focus();
+}
+
+async function toggleVoiceInput() {
+  if (isRecording) {
+    if (speechRec) {
+      try { speechRec.stop(); } catch {}
+    }
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+    }
+    return;
+  }
+
+  // 1. Preferência: Web Speech API nativa do browser (instantânea, PT-PT)
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SpeechRecognition) {
+    try {
+      stopAudio();
+      const rec = new SpeechRecognition();
+      rec.lang = "pt-PT";
+      rec.interimResults = false;
+      rec.continuous = false;
+      speechRec = rec;
+
+      rec.onstart = () => setMicState(true);
+      rec.onresult = event => {
+        const transcript = Array.from(event.results)
+          .map(r => r[0]?.transcript || "")
+          .join(" ")
+          .trim();
+        appendDictatedText(transcript);
+      };
+      rec.onerror = event => {
+        console.warn("SpeechRecognition error:", event.error);
+        setMicState(false);
+        speechRec = null;
+        if (event.error === "not-allowed") {
+          alert("Permissão do microfone negada no browser.");
+        }
+      };
+      rec.onend = () => {
+        setMicState(false);
+        speechRec = null;
+      };
+      rec.start();
+      return;
+    } catch {
+      speechRec = null;
+    }
+  }
+
+  // 2. Fallback: MediaRecorder + Groq Whisper (/api/stt)
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    alert("Este browser não suporta gravação de voz.");
+    return;
+  }
+  try {
+    stopAudio();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    recordedChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+
+    mediaRecorder.ondataavailable = e => {
+      if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+    };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      setMicState(false, "⏳");
+      try {
+        const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+        const formData = new FormData();
+        formData.append("audio", blob, "ditado.webm");
+        const res = await fetch("/api/stt", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+        appendDictatedText(data.text);
+      } catch (err) {
+        alert("Erro ao transcrever áudio: " + err.message);
+      } finally {
+        setMicState(false, "🎤");
+        mediaRecorder = null;
+      }
+    };
+
+    mediaRecorder.start();
+    setMicState(true);
+  } catch (err) {
+    setMicState(false);
+    alert("Não foi possível aceder ao microfone: " + err.message);
+  }
 }
 
 function showTyping(show) {
@@ -422,9 +800,28 @@ function showTyping(show) {
   }
 }
 
+function detectMultipleChoiceOptions(text) {
+  // Não ativar em provas completas (que têm Parte B ou várias questões numeradas) nem em correções já dadas
+  if (/\bParte B\b/i.test(text) || /\[NOTA:/i.test(text)) return null;
+  if (/(?:resposta correta|opção correta|alínea correta)\s*(?:é|:)/i.test(text)) return null;
+
+  const letters = ["A", "B", "C", "D", "E"];
+  const found = letters.filter(l =>
+    new RegExp(`^\\s*(?:\\*\\*)?(?:\\(?${l}[\\)\\.\\-:])(?:\\*\\*)?\\s+\\S`, "m").test(text)
+  );
+  if (found.length < 4) return null;
+
+  // Verifica se não há múltiplas perguntas com várias opções A)
+  const countA = (text.match(/^\s*(?:\*\*)?(?:\(?A[\)\.\-:])(?:\*\*)?\s+\S/gm) || []).length;
+  if (countA > 1) return null;
+
+  return found;
+}
+
 /* ── QUICK ACTIONS ── */
 const QUICK_PROMPTS = {
   dicas_mat: "Dá-me as principais dicas estratégicas para o exame ACFES de Matemática: gestão do tempo, como abordar a Parte A (escolha múltipla) vs. Parte B (desenvolvimento), e os erros mais comuns. Lembra que não há calculadora.",
+  escolha_multipla: "MODO ESCOLHA MÚLTIPLA\nLança-me 1 questão de escolha múltipla ao estilo da Parte A do exame ACFES M23 (sem calculadora), com 5 opções em linhas separadas: A), B), C), D) e E). Espera pela minha resposta antes de revelar a solução.",
   gerar_prova_mat: "MODO PROVA\nGera uma prova-modelo ACFES M23 completa de Matemática com:\nParte A: 6 questões de escolha múltipla (opções A-E), 1,5 valores cada, cobrindo temas variados do programa.\nParte B: Questão 1 sobre Estatística (3 val.), Questão 2 sobre Funções ou Sucessões (4 val.), Questão 3 com duas alíneas (a e b) sendo que o aluno resolve apenas uma (4 val.).\nTotal 20 valores. SEM calculadora. Todas resolúveis à mão.",
   tema_estatistica: "Vou estudar Estatística Descritiva para o exame ACFES. Apresenta-me os subtemas deste capítulo e pergunta-me por onde quero começar.",
   tema_combinatoria: "Vou estudar Combinatória e Probabilidades para o exame ACFES. Apresenta-me os subtemas e pergunta-me por onde quero começar.",
@@ -447,7 +844,190 @@ const LESSON_PROMPTS = {
 
 function quickAction(key) {
   const prompt = QUICK_PROMPTS[key];
-  if (prompt) sendMessage(prompt);
+  if (!prompt) return;
+  if (key === "gerar_prova_mat") {
+    openExamTimer(true);
+  }
+  sendMessage(prompt);
+}
+
+/* ── MODO SIMULADO (TEMPORIZADOR 2H00) ── */
+const TIMER_STORAGE_KEY = "acfes_mat_timer_v1";
+const EXAM_DURATION_SEC = 2 * 60 * 60; // 7200s = 2h00
+let examTimer = {
+  visible: false,
+  running: false,
+  remainingSec: EXAM_DURATION_SEC,
+  lastTickMs: null,
+  warned30: false,
+  warned10: false,
+  warnedEnd: false,
+};
+let examTimerInterval = null;
+
+function initExamTimer() {
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved.remainingSec === "number") {
+        examTimer = { ...examTimer, ...saved };
+        if (examTimer.running && examTimer.lastTickMs) {
+          const elapsed = Math.floor((Date.now() - examTimer.lastTickMs) / 1000);
+          examTimer.remainingSec = Math.max(0, examTimer.remainingSec - elapsed);
+          examTimer.lastTickMs = Date.now();
+          if (examTimer.remainingSec === 0) examTimer.running = false;
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  renderExamTimer();
+  if (examTimer.visible && examTimer.running) {
+    startTimerLoop();
+  }
+}
+
+function saveExamTimer() {
+  try {
+    localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(examTimer));
+  } catch {}
+}
+
+function formatTimerClock(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  return [hrs, mins, secs].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+function openExamTimer(autoStart = true) {
+  setTab("aula");
+  closeSidebar();
+  if (!examTimer.visible) {
+    examTimer.visible = true;
+    if (examTimer.remainingSec <= 0) {
+      examTimer.remainingSec = EXAM_DURATION_SEC;
+      examTimer.warned30 = false;
+      examTimer.warned10 = false;
+      examTimer.warnedEnd = false;
+    }
+  }
+  if (autoStart && examTimer.remainingSec > 0) {
+    examTimer.running = true;
+    examTimer.lastTickMs = Date.now();
+    startTimerLoop();
+  }
+  saveExamTimer();
+  renderExamTimer();
+}
+
+function toggleExamTimer() {
+  if (examTimer.remainingSec <= 0) {
+    resetExamTimer();
+    return;
+  }
+  examTimer.running = !examTimer.running;
+  examTimer.lastTickMs = examTimer.running ? Date.now() : null;
+  if (examTimer.running) {
+    startTimerLoop();
+  } else {
+    stopTimerLoop();
+  }
+  saveExamTimer();
+  renderExamTimer();
+}
+
+function resetExamTimer() {
+  examTimer.remainingSec = EXAM_DURATION_SEC;
+  examTimer.running = true;
+  examTimer.lastTickMs = Date.now();
+  examTimer.warned30 = false;
+  examTimer.warned10 = false;
+  examTimer.warnedEnd = false;
+  startTimerLoop();
+  saveExamTimer();
+  renderExamTimer();
+}
+
+function closeExamTimer() {
+  stopTimerLoop();
+  examTimer.visible = false;
+  examTimer.running = false;
+  examTimer.lastTickMs = null;
+  saveExamTimer();
+  renderExamTimer();
+}
+
+function startTimerLoop() {
+  stopTimerLoop();
+  examTimerInterval = setInterval(() => {
+    if (!examTimer.running) return;
+    const now = Date.now();
+    const delta = examTimer.lastTickMs ? Math.floor((now - examTimer.lastTickMs) / 1000) : 1;
+    if (delta <= 0) return;
+    examTimer.lastTickMs = now;
+    examTimer.remainingSec = Math.max(0, examTimer.remainingSec - delta);
+
+    if (examTimer.remainingSec <= 1800 && examTimer.remainingSec > 600 && !examTimer.warned30) {
+      examTimer.warned30 = true;
+      renderMessage("assistant", "⏱ **Aviso de tempo:** Faltam **30 minutos** para terminar o simulado. Reserva tempo para rever a Parte B!", { isSystemNotice: true, skipPersist: true });
+    }
+    if (examTimer.remainingSec <= 600 && examTimer.remainingSec > 0 && !examTimer.warned10) {
+      examTimer.warned10 = true;
+      renderMessage("assistant", "⚠️ **Últimos 10 minutos!** Revê os cálculos finais e prepara a tua resolução para entrega.", { isSystemNotice: true, skipPersist: true });
+    }
+    if (examTimer.remainingSec === 0 && !examTimer.warnedEnd) {
+      examTimer.warnedEnd = true;
+      examTimer.running = false;
+      stopTimerLoop();
+      renderMessage("assistant", "🔔 **Tempo terminado (2h00)!** Podes agora carregar ou colar a tua resolução para correção completa com nota de 0 a 20.", { isSystemNotice: true, skipPersist: true });
+    }
+
+    saveExamTimer();
+    renderExamTimer();
+  }, 1000);
+}
+
+function stopTimerLoop() {
+  if (examTimerInterval) {
+    clearInterval(examTimerInterval);
+    examTimerInterval = null;
+  }
+}
+
+function renderExamTimer() {
+  const bar = document.getElementById("examTimerBar");
+  const clock = document.getElementById("examTimerClock");
+  const alertEl = document.getElementById("examTimerAlert");
+  const btn = document.getElementById("btnTimerToggle");
+  if (!bar || !clock) return;
+
+  bar.style.display = examTimer.visible ? "flex" : "none";
+  clock.textContent = formatTimerClock(examTimer.remainingSec);
+
+  bar.classList.remove("timer-warn", "timer-danger", "timer-done");
+  let alertTxt = "";
+  if (examTimer.remainingSec === 0) {
+    bar.classList.add("timer-done");
+    alertTxt = "Tempo terminado!";
+  } else if (examTimer.remainingSec <= 600) {
+    bar.classList.add("timer-danger");
+    alertTxt = "Últimos 10 min";
+  } else if (examTimer.remainingSec <= 1800) {
+    bar.classList.add("timer-warn");
+    alertTxt = "Faltam menos de 30 min";
+  } else if (!examTimer.running) {
+    alertTxt = "Em pausa";
+  }
+  if (alertEl) alertEl.textContent = alertTxt;
+  if (btn) {
+    btn.textContent = examTimer.remainingSec === 0
+      ? "▶ Novo 2h"
+      : (examTimer.running ? "⏸ Pausar" : "▶ Retomar");
+  }
 }
 
 function quickLesson(key) {
@@ -455,45 +1035,113 @@ function quickLesson(key) {
   if (prompt) sendMessage(prompt);
 }
 
-/* ── FILE UPLOAD ── */
-function handleFileUpload(input) {
+/* ── FILE UPLOAD (TXT + PDF + FOTO VIA VISÃO) ── */
+async function handleFileUpload(input) {
   const file = input.files[0];
   if (!file) return;
+  input.value = "";
+
   uploadedName = file.name;
+  uploadedText = "";
+  uploadedIsText = false;
+  enableCorrigir(false);
+
+  const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name);
+  const thumbUrl = isImage ? URL.createObjectURL(file) : null;
 
   if (file.type === "text/plain" || file.name.toLowerCase().endsWith(".txt")) {
     const reader = new FileReader();
     reader.onload = e => {
-      uploadedText = e.target.result || "";
-      uploadedIsText = true;
-      showUploadPreview(file.name);
-      enableCorrigir(true);
+      uploadedText = (e.target.result || "").trim();
+      uploadedIsText = Boolean(uploadedText);
+      showUploadPreview(file.name, null, uploadedIsText ? "pronto" : "vazio");
+      enableCorrigir(uploadedIsText);
     };
     reader.readAsText(file);
-  } else {
+    return;
+  }
+
+  // PDF ou Imagem -> extração automática no servidor
+  showUploadPreview(`A ler ${file.name}…`, thumbUrl, "loading");
+  setTab("aula");
+  closeSidebar();
+
+  try {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const res = await fetch("/api/extract-file", {
+      method: "POST",
+      body: formData,
+    });
+    const data = await res.json();
+
+    if (!res.ok || data.error) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    if (data.text) {
+      uploadedText = data.text;
+      uploadedIsText = true;
+      showUploadPreview(file.name, thumbUrl, "pronto");
+      enableCorrigir(true);
+
+      const snippet = data.text.length > 500 ? data.text.slice(0, 500) + "…" : data.text;
+      const sourceLabel = data.source === "image" ? "foto (leitura automática)" : "PDF";
+      renderMessage(
+        "assistant",
+        `📎 Li automaticamente **${file.name}** (${sourceLabel}).\n\n**Texto detetado:**\n${snippet}\n\nConfirma se está correto (podes acrescentar notas em baixo) e clica em **🔍 Enviar para Correção** ou escreve qualquer instrução.`,
+        { isSystemNotice: true, skipPersist: true }
+      );
+    } else {
+      uploadedText = `[Ficheiro carregado: ${file.name}]`;
+      uploadedIsText = false;
+      showUploadPreview(file.name, thumbUrl, "manual");
+      enableCorrigir(true);
+      renderMessage(
+        "assistant",
+        `📎 Recebi **${file.name}**. ${data.warning || "Escreve ou cola o texto das tuas respostas na caixa em baixo e clica em **Enviar para Correção**."}`,
+        { isSystemNotice: true, skipPersist: true }
+      );
+    }
+  } catch (e) {
     uploadedText = `[Ficheiro carregado: ${file.name}]`;
     uploadedIsText = false;
-    showUploadPreview(file.name);
+    showUploadPreview(file.name, thumbUrl, "manual");
     enableCorrigir(true);
-    setTab("aula");
     renderMessage(
       "assistant",
-      `📎 Recebi o ficheiro **${file.name}**.\n\nPara PDF e imagens, por favor escreve ou cola o texto das tuas respostas na caixa em baixo e depois clica em **Enviar para Correção**. Para ficheiros .txt o conteúdo é lido automaticamente.`,
-      { isSystemNotice: true }
+      `⚠️ Não consegui ler automaticamente **${file.name}** (${e.message}).\n\nPodes colar ou escrever a tua resolução na caixa em baixo e clicar em **Enviar para Correção**.`,
+      { isSystemNotice: true, skipPersist: true }
     );
   }
-  input.value = "";
 }
 
-function showUploadPreview(name) {
+function showUploadPreview(name, thumbUrl = null, status = "pronto") {
   const prev = document.getElementById("uploadPreview");
   const nameEl = document.getElementById("uploadPreviewName");
+  const thumbEl = document.getElementById("uploadThumb");
+
   prev.style.display = "flex";
-  nameEl.textContent = "📎 " + name.substring(0, 40);
+  const prefix = status === "loading" ? "⏳ " : "📎 ";
+  nameEl.textContent = prefix + name.substring(0, 48);
+
+  if (thumbEl) {
+    if (thumbUrl) {
+      if (thumbEl.dataset.blobUrl && thumbEl.dataset.blobUrl !== thumbUrl) {
+        URL.revokeObjectURL(thumbEl.dataset.blobUrl);
+      }
+      thumbEl.src = thumbUrl;
+      thumbEl.dataset.blobUrl = thumbUrl;
+      thumbEl.style.display = "block";
+    } else if (status !== "loading") {
+      thumbEl.style.display = "none";
+    }
+  }
 
   const badgeMat = document.getElementById("uploadedNameMat");
   if (badgeMat) {
-    badgeMat.textContent = "✅ " + name.substring(0, 18);
+    badgeMat.textContent = (status === "loading" ? "⏳ " : "✅ ") + name.substring(0, 20);
     badgeMat.style.display = "block";
   }
 }
@@ -504,6 +1152,15 @@ function clearUpload() {
   uploadedIsText = false;
   const prev = document.getElementById("uploadPreview");
   if (prev) prev.style.display = "none";
+  const thumbEl = document.getElementById("uploadThumb");
+  if (thumbEl) {
+    if (thumbEl.dataset.blobUrl) {
+      URL.revokeObjectURL(thumbEl.dataset.blobUrl);
+      delete thumbEl.dataset.blobUrl;
+    }
+    thumbEl.removeAttribute("src");
+    thumbEl.style.display = "none";
+  }
   const badgeMat = document.getElementById("uploadedNameMat");
   if (badgeMat) badgeMat.style.display = "none";
   enableCorrigir(false);
@@ -519,7 +1176,7 @@ function submitCorrection() {
 }
 
 /* ── PDF DOWNLOAD ── */
-function downloadPDF(content, kind) {
+function downloadPDF(content, kind, customTitle = null) {
   const titleMap = {
     prova:    "Prova ACFES M23 — Matemática",
     correcao: "Correção — Prof. Rodrigo",
@@ -529,7 +1186,7 @@ function downloadPDF(content, kind) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      title:    titleMap[kind] || "ACFES M23 Matemática",
+      title:    customTitle || titleMap[kind] || "ACFES M23 Matemática",
       content,
       subtitle: `${new Date().toLocaleDateString("pt-PT")} · Universidade Aberta`,
       kind,
@@ -553,13 +1210,79 @@ function downloadPDF(content, kind) {
   .catch(() => alert("Erro de ligação ao gerar o PDF."));
 }
 
-/* ── PROGRESSO ── */
+function exportSessionPDF() {
+  if (!messages || messages.length === 0) {
+    alert("Ainda não há mensagens na sessão atual para exportar.");
+    return;
+  }
+  const parts = messages.map((m, idx) => {
+    const who = m.role === "user" ? `── ALUNO (Mensagem ${idx + 1}) ──` : `=== PROFESSOR RODRIGO ===`;
+    return `${who}\n${m.content}`;
+  });
+  const combined = parts.join("\n\n---\n\n");
+  const hasProva = /\bParte A\b/i.test(combined);
+  const hasCorrecao = combined.includes("[NOTA:") || /\bTOTAL\s*:/i.test(combined);
+  const kind = hasCorrecao ? "correcao" : hasProva ? "prova" : "aula";
+  downloadPDF(combined, kind, `Sessão Completa — ${currentTopic || "Matemática"}`);
+}
+
+/* ── PROGRESSO (GLOBAL + POR CAPÍTULO A–E) ── */
 function renderProgresso() {
   const container = document.getElementById("progressoContent");
   if (!container) return;
 
+  // Calcula estatísticas por capítulo A–E
+  const chapterStats = CHAPTERS.map(ch => {
+    const items = sessionHistory.filter(h => h.topic === ch.id);
+    const avg = items.length ? items.reduce((s, x) => s + x.total, 0) / items.length : null;
+    return { ...ch, count: items.length, avg };
+  });
+
+  // Recomendação automática: capítulo ainda não praticado ou com média mais baixa
+  const practiced = chapterStats.filter(c => c.count > 0);
+  let recommended = chapterStats.find(c => c.count === 0);
+  if (!recommended && practiced.length > 0) {
+    recommended = [...practiced].sort((a, b) => a.avg - b.avg)[0];
+  }
+
+  let html = "";
+
+  if (recommended) {
+    const reason = recommended.count === 0
+      ? "Ainda não tens sessões corrigidas neste capítulo."
+      : `É o capítulo com média mais baixa (${recommended.avg.toFixed(1)}/20).`;
+    html += `<div class="recommend-card" style="border-color:${recommended.color}66">
+      <div>
+        <div class="recommend-kicker">PRÓXIMO FOCO RECOMENDADO</div>
+        <div class="recommend-title" style="color:${recommended.color}">${recommended.label}</div>
+        <div class="recommend-desc">${reason}</div>
+      </div>
+      <button type="button" class="recommend-btn" onclick="quickAction('${recommended.promptKey}')">Estudar agora →</button>
+    </div>`;
+  }
+
+  // Barras de domínio por capítulo
+  html += `<div class="topic-progress-card">
+    <div class="topic-card-head">DOMÍNIO POR CAPÍTULO (A–E)</div>
+    ${chapterStats.map(c => {
+      const pct = c.avg !== null ? Math.round((c.avg / 20) * 100) : 0;
+      const meta = c.avg !== null ? `${c.avg.toFixed(1)}/20 (${c.count}×)` : "Sem notas";
+      const barColor = c.avg === null ? "#1e293b" : c.avg >= 14 ? "#34d399" : c.avg >= 10 ? "#fbbf24" : "#f87171";
+      return `<div class="topic-bar-row">
+        <div class="topic-bar-top">
+          <span class="topic-bar-name">${c.label}</span>
+          <span class="topic-bar-meta">${meta}</span>
+        </div>
+        <div class="topic-bar-track">
+          <div class="topic-bar-fill" style="width:${pct}%;background:${barColor}"></div>
+        </div>
+      </div>`;
+    }).join("")}
+  </div>`;
+
   if (sessionHistory.length === 0) {
-    container.innerHTML = `<div class="empty-state"><div class="empty-icon">📭</div><div>Ainda não tens sessões corrigidas.<br><small>Resolve exercícios → carrega a resolução → recebe nota.</small></div></div>`;
+    html += `<div class="empty-state"><div class="empty-icon">📭</div><div>Ainda não tens sessões corrigidas.<br><small>Resolve exercícios → carrega a resolução (ou cola no chat) → recebe nota em 20 valores.</small></div></div>`;
+    container.innerHTML = html;
     return;
   }
 
@@ -569,8 +1292,6 @@ function renderProgresso() {
   const trend  = totals.length >= 2
     ? (totals[totals.length - 1] >= totals[totals.length - 2] ? "📈 A subir" : "📉 A baixar")
     : "—";
-
-  let html = "";
 
   if (totals.length >= 2) {
     const W = 280, H = 90, pad = 22;
@@ -609,10 +1330,11 @@ function renderProgresso() {
 
   [...sessionHistory].reverse().forEach((h, i) => {
     const cls = h.pct >= 70 ? "score-ok" : h.pct >= 50 ? "score-med" : "score-bad";
+    const topicLabel = h.topic || "Prova Geral";
     html += `<div class="hist-item">
       <div>
         <div class="hist-date">${escapeHtml(h.date)} · Sessão #${sessionHistory.length - i}</div>
-        <div class="hist-topic">📐 Matemática</div>
+        <div class="hist-topic">📐 ${escapeHtml(topicLabel)}</div>
       </div>
       <div class="hist-score ${cls}">${h.total}<span style="font-size:11px;opacity:.6">/20</span></div>
     </div>`;
@@ -710,4 +1432,162 @@ function renderPrograma() {
     section.appendChild(chipsWrap);
     container.appendChild(section);
   });
+}
+
+/* ── FORMULÁRIO DE BOLSO (ACFES M23) ── */
+const FORMULARIO_SECTIONS = [
+  {
+    chapter: "A. Estatística Descritiva",
+    color: "#0e7490",
+    items: [
+      { name: "Média aritmética", math: "$$\\bar{x} = \\frac{x_1 + x_2 + \\dots + x_n}{n}$$", note: "Soma dos valores dividida pelo total de observações." },
+      { name: "Variância e Desvio Padrão", math: "$$s^2 = \\frac{\\sum (x_i - \\bar{x})^2}{n - 1}, \\quad s = \\sqrt{s^2}$$", note: "Mede a dispersão dos dados em torno da média." },
+      { name: "Frequência relativa", math: "$$f_i = \\frac{n_i}{N}, \\quad \\sum f_i = 1\\;(100\\%)$$", note: "A frequência acumulada soma todas as frequências até à classe atual." },
+    ],
+  },
+  {
+    chapter: "B. Combinatória e Probabilidades",
+    color: "#7c3aed",
+    items: [
+      { name: "Permutações e Arranjos", math: "$$P_n = n!, \\qquad A_n^k = \\frac{n!}{(n-k)!}$$", note: "Usar quando a ORDEM importa." },
+      { name: "Combinações C(n,k)", math: "$$C(n,k) = \\binom{n}{k} = \\frac{n!}{k!(n-k)!}$$", note: "Usar quando a ORDEM NÃO importa (grupos, comissões, cartas)." },
+      { name: "Probabilidade (Laplace e Regras)", math: "$$P(A) = \\frac{\\text{casos favoráveis}}{\\text{casos possíveis}}, \\quad P(\\bar{A}) = 1 - P(A)$$", note: "União: \\(P(A \\cup B) = P(A) + P(B) - P(A \\cap B)\\)." },
+    ],
+  },
+  {
+    chapter: "C. Funções (1)",
+    color: "#b45309",
+    items: [
+      { name: "Função Linear e Declive", math: "$$f(x) = mx + b, \\qquad m = \\frac{y_2 - y_1}{x_2 - x_1}$$", note: "Zero em \\(x = -b/m\\); ordenada na origem em \\((0, b)\\)." },
+      { name: "Fórmula Resolvente (Quadrática)", math: "$$ax^2 + bx + c = 0 \\implies x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$", note: "Se \\(\\Delta > 0\\): 2 zeros; \\(\\Delta = 0\\): 1 zero; \\(\\Delta < 0\\): sem zeros reais." },
+      { name: "Vértice da Parábola", math: "$$V = \\left(-\\frac{b}{2a},\\; f\\left(-\\frac{b}{2a}\\right)\\right)$$", note: "Concavidade voltada para cima se \\(a > 0\\), para baixo se \\(a < 0\\)." },
+      { name: "Ângulos Notáveis (Sem Calculadora)", math: "$$\\sin\\frac{\\pi}{6}=\\frac{1}{2},\\; \\sin\\frac{\\pi}{4}=\\frac{\\sqrt{2}}{2},\\; \\sin\\frac{\\pi}{3}=\\frac{\\sqrt{3}}{2}$$", note: "Identidade fundamental: \\(\\sin^2 x + \\cos^2 x = 1\\)." },
+    ],
+  },
+  {
+    chapter: "D. Sucessões",
+    color: "#15803d",
+    items: [
+      { name: "Progressão Aritmética (PA)", math: "$$u_n = u_1 + (n-1)r, \\qquad S_n = \\frac{u_1 + u_n}{2}\\cdot n$$", note: "Diferença constante \\(r = u_{n+1} - u_n\\)." },
+      { name: "Progressão Geométrica (PG)", math: "$$u_n = u_1 \\cdot r^{n-1}, \\qquad S_n = u_1\\frac{1 - r^n}{1 - r}\\;(r \\neq 1)$$", note: "Razão constante \\(r = u_{n+1} / u_n\\)." },
+      { name: "Limites Notáveis de Sucessões", math: "$$\\lim\\left(1 + \\frac{k}{n}\\right)^n = e^k, \\qquad \\lim \\frac{1}{n^p} = 0\\;(p>0)$$", note: "Crescente se \\(u_{n+1} - u_n > 0\\); decrescente se \\(< 0\\)." },
+    ],
+  },
+  {
+    chapter: "E. Funções (2) — Exponencial, Logaritmo e Derivadas",
+    color: "#be123c",
+    items: [
+      { name: "Propriedades dos Logaritmos", math: "$$\\ln(a\\cdot b)=\\ln a + \\ln b, \\quad \\ln\\left(\\frac{a}{b}\\right)=\\ln a - \\ln b, \\quad \\ln(a^k)=k\\ln a$$", note: "Domínio: \\(x > 0\\). \\(\\ln(1) = 0\\), \\(\\ln(e) = 1\\), \\(e^{\\ln x} = x\\)." },
+      { name: "Derivadas Básicas", math: "$$(x^n)' = nx^{n-1}, \\quad (e^x)' = e^x, \\quad (\\ln x)' = \\frac{1}{x}$$", note: "Constante: \\(c' = 0\\); \\((\\sin x)' = \\cos x\\); \\((\\cos x)' = -\\sin x\\)." },
+      { name: "Regras de Derivação", math: "$$(u\\cdot v)' = u'v + uv', \\qquad \\left(\\frac{u}{v}\\right)' = \\frac{u'v - uv'}{v^2}$$", note: "Regra da cadeia: \\((f(g(x)))' = f'(g(x))\\cdot g'(x)\\)." },
+      { name: "Reta Tangente e Limites Notáveis", math: "$$y - f(a) = f'(a)(x - a), \\qquad \\lim_{x\\to 0}\\frac{e^x - 1}{x} = 1$$", note: "Também útil: \\(\\lim_{x\\to 0}\\frac{\\sin x}{x} = 1\\)." },
+    ],
+  },
+];
+
+function renderFormulario(filterText = "") {
+  const container = document.getElementById("formularioContent");
+  if (!container) return;
+
+  const q = filterText.trim().toLowerCase();
+  let searchInput = document.getElementById("formulaSearch");
+  let bodyWrap = document.getElementById("formulaSectionsWrap");
+
+  if (!searchInput) {
+    container.innerHTML = "";
+    const header = document.createElement("div");
+    header.className = "formula-header";
+    header.innerHTML = `
+      <div>
+        <h2 class="tab-title" style="margin-bottom:4px">📐 Formulário Essencial — ACFES M23</h2>
+        <div class="formula-sub">Fórmulas a memorizar para o exame (sem calculadora) · Clica em "Praticar" para treinar cada uma</div>
+      </div>
+    `;
+
+    searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.id = "formulaSearch";
+    searchInput.className = "formula-search";
+    searchInput.placeholder = "Filtrar fórmula (ex.: derivada, vértice, logaritmo, combinações)…";
+    searchInput.oninput = e => renderFormulario(e.target.value);
+
+    bodyWrap = document.createElement("div");
+    bodyWrap.id = "formulaSectionsWrap";
+
+    container.appendChild(header);
+    container.appendChild(searchInput);
+    container.appendChild(bodyWrap);
+  }
+
+  bodyWrap.innerHTML = "";
+  let totalShown = 0;
+
+  FORMULARIO_SECTIONS.forEach(sec => {
+    const matched = sec.items.filter(it =>
+      !q ||
+      sec.chapter.toLowerCase().includes(q) ||
+      it.name.toLowerCase().includes(q) ||
+      it.note.toLowerCase().includes(q)
+    );
+    if (matched.length === 0) return;
+    totalShown += matched.length;
+
+    const sectionEl = document.createElement("div");
+    sectionEl.className = "prog-section";
+    sectionEl.style.borderColor = `${sec.color}33`;
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "prog-title";
+    titleEl.style.color = sec.color;
+    titleEl.textContent = sec.chapter;
+    sectionEl.appendChild(titleEl);
+
+    const grid = document.createElement("div");
+    grid.className = "formula-grid";
+
+    matched.forEach(item => {
+      const card = document.createElement("div");
+      card.className = "formula-card";
+      card.style.borderColor = `${sec.color}44`;
+
+      const top = document.createElement("div");
+      top.className = "formula-card-top";
+
+      const name = document.createElement("div");
+      name.className = "formula-name";
+      name.textContent = item.name;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "formula-practice-btn";
+      btn.textContent = "Praticar →";
+      btn.onclick = () =>
+        sendMessage(`Quero treinar "${item.name}" (${sec.chapter}). Relembra rapidamente a fórmula, resolve um exemplo simples sem calculadora e dá-me um exercício para praticar.`);
+
+      top.appendChild(name);
+      top.appendChild(btn);
+
+      const mathEl = document.createElement("div");
+      mathEl.className = "formula-math";
+      mathEl.textContent = item.math;
+
+      const noteEl = document.createElement("div");
+      noteEl.className = "formula-note";
+      noteEl.textContent = item.note;
+
+      card.appendChild(top);
+      card.appendChild(mathEl);
+      card.appendChild(noteEl);
+      grid.appendChild(card);
+    });
+
+    sectionEl.appendChild(grid);
+    bodyWrap.appendChild(sectionEl);
+  });
+
+  if (totalShown === 0) {
+    bodyWrap.innerHTML = `<div class="empty-state"><div class="empty-icon">🔎</div><div>Nenhuma fórmula encontrada para "<strong>${escapeHtml(filterText)}</strong>".</div></div>`;
+  } else {
+    renderMathInNode(bodyWrap);
+  }
 }

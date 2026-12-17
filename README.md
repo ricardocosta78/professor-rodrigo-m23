@@ -56,13 +56,15 @@ As vozes Microsoft Neural (`edge-tts`) requerem ligação à internet. Podes ati
 ## FUNCIONALIDADES
 
 - **5 temas do programa ACFES M23**: Estatística Descritiva, Combinatória e Probabilidades, Funções (1), Sucessões e Funções (2)
-- **9 aulas rápidas**: conceito + exemplo resolvido passo a passo + exercício prático
-- **Gerar Prova-Modelo**: prova completa de 20 valores (Parte A escolha múltipla + Parte B desenvolvimento), sem calculadora
-- **Correção de resoluções**: upload de `.txt` lido automaticamente ou colagem direta na caixa de texto, com notas por passo e total em 20 valores
-- **Exportação PDF**: descarrega aulas, provas e correções formatadas em PDF
-- **Voz neural + controlo de áudio**: 4 vozes PT-PT/PT-BR, reutilização de áudio em cache e toggle de leitura automática
-- **Progresso**: histórico de notas guardado no `localStorage` do browser com gráfico de evolução
-- **Separador Programa**: todos os subtemas clicáveis para iniciar aulas imediatamente
+- **9 aulas rápidas** + **atalhos pedagógicos** em cada resposta (*Copiar*, *Explicar mais simples* e *Outro exercício*)
+- **Renderização matemática com KaTeX** + suporte a tabelas Markdown (ex.: tabelas de frequências) e limpeza automática de LaTeX no áudio e PDF
+- **Escolha Múltipla interativa (Parte A)**: botões clicáveis **A–E** diretamente nas questões lançadas pelo professor
+- **Modo Simulado com Temporizador de 2h00**: cronómetro persistente com pausa e avisos automáticos aos 30 min, 10 min e fim do tempo
+- **Separador Formulário**: folha de fórmulas essenciais dos 5 capítulos com pesquisa instantânea e botão *Praticar*
+- **Correção de resoluções (TXT, PDF e Fotos)**: extração automática de texto em PDFs e leitura de fotos de resoluções manuscritas (via visão Groq)
+- **Exportação PDF**: descarrega mensagens individuais (aula, prova, correção) ou toda a sessão num único PDF (**📄 PDF Sessão**)
+- **Voz neural + microfone**: 4 vozes PT-PT/PT-BR, controlo de velocidade (`0.85×`, `1×`, `1.15×`), toggle de leitura automática e ditado por microfone (Web Speech API / Groq Whisper)
+- **Progresso por capítulo (A–E)** + **persistência automática da conversa** no `localStorage`
 
 ---
 

@@ -4,9 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ACFES M23 — Professor Rodrigo · Matemática</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧮</text></svg>">
 <link rel="stylesheet" href="/static/css/style.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
@@ -27,8 +31,10 @@
   <!-- Tabs -->
   <nav class="tabs">
     <button type="button" class="tab active" data-tab="aula" onclick="setTab('aula')">💬 Aula</button>
+    <button type="button" class="tab" data-tab="formulario" onclick="setTab('formulario')">📐 Formulário</button>
     <button type="button" class="tab" data-tab="progresso" onclick="setTab('progresso')">📊 Progresso</button>
     <button type="button" class="tab" data-tab="programa" onclick="setTab('programa')">📋 Programa</button>
+    <button type="button" class="tab tab-export" onclick="exportSessionPDF()" title="Exportar toda a conversa atual num único PDF">📄 PDF Sessão</button>
     <button type="button" class="tab tab-reset" onclick="resetConversation()" title="Limpar conversa atual e começar de novo">🔄 Nova</button>
   </nav>
 </header>
@@ -54,6 +60,12 @@
       <button type="button" class="btn-small btn-blue" onclick="testVoice()">🔊 Testar voz</button>
       <button type="button" class="btn-small btn-grey" onclick="stopAudio()">⏹ Parar</button>
     </div>
+    <div class="voice-speed-row" role="group" aria-label="Velocidade da voz">
+      <span class="speed-label">Velocidade</span>
+      <button type="button" class="speed-btn" data-speed="0.85" onclick="setVoiceSpeed(0.85)">0.85×</button>
+      <button type="button" class="speed-btn active" data-speed="1" onclick="setVoiceSpeed(1)">1×</button>
+      <button type="button" class="speed-btn" data-speed="1.15" onclick="setVoiceSpeed(1.15)">1.15×</button>
+    </div>
     <label class="auto-voice-toggle">
       <input type="checkbox" id="autoVoiceToggle" onchange="saveAutoVoice(this.checked)">
       <span>Ler respostas automaticamente</span>
@@ -65,7 +77,9 @@
     <div id="sideMat">
       <div class="side-section-label">MATEMÁTICA</div>
       <button type="button" class="side-btn" onclick="quickAction('dicas_mat')">💡 Dicas do Exame</button>
+      <button type="button" class="side-btn" onclick="quickAction('escolha_multipla')">🎯 Escolha Múltipla (A–E)</button>
       <button type="button" class="side-btn btn-accent-mat" onclick="quickAction('gerar_prova_mat')">📝 Gerar Prova-Modelo</button>
+      <button type="button" class="side-btn" onclick="openExamTimer(true)">⏱ Simulado 2h00</button>
 
       <div class="side-section-label" style="margin-top:10px">TEMAS</div>
       <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_estatistica')">📊 A. Estatística</button>
@@ -88,8 +102,8 @@
 
       <div class="side-divider"></div>
       <div class="side-section-label">CORRIGIR RESOLUÇÃO</div>
-      <label class="upload-btn" for="fileUploadMat">📤 Carregar ficheiro</label>
-      <input type="file" id="fileUploadMat" accept=".txt,.pdf,.png,.jpg,.jpeg" onchange="handleFileUpload(this)" style="display:none">
+      <label class="upload-btn" for="fileUploadMat">📤 Foto / PDF / TXT</label>
+      <input type="file" id="fileUploadMat" accept=".txt,.pdf,.png,.jpg,.jpeg,.webp" onchange="handleFileUpload(this)" style="display:none">
       <div id="uploadedNameMat" class="uploaded-badge" style="display:none"></div>
       <button type="button" class="side-btn btn-accent-green" id="btnCorrigirMat" onclick="submitCorrection()" disabled>🔍 Enviar para Correção</button>
     </div>
@@ -101,6 +115,19 @@
 
     <!-- TAB: AULA -->
     <div id="tabAula" class="tab-pane active">
+      <div class="exam-timer-bar" id="examTimerBar" style="display:none">
+        <div class="timer-left">
+          <span class="timer-badge">⏱ SIMULADO 2H · SEM CALCULADORA</span>
+          <span class="timer-clock" id="examTimerClock">02:00:00</span>
+          <span class="timer-alert" id="examTimerAlert"></span>
+        </div>
+        <div class="timer-controls">
+          <button type="button" class="timer-btn" id="btnTimerToggle" onclick="toggleExamTimer()">⏸ Pausar</button>
+          <button type="button" class="timer-btn" onclick="resetExamTimer()">↺ 2h00</button>
+          <button type="button" class="timer-btn timer-close" onclick="closeExamTimer()" aria-label="Fechar temporizador">✕</button>
+        </div>
+      </div>
+
       <div class="messages" id="messages"></div>
 
       <audio id="audioPlayer" style="display:none"></audio>
@@ -108,17 +135,28 @@
       <!-- Input -->
       <div class="input-wrap">
         <div class="upload-preview" id="uploadPreview" style="display:none">
-          <span id="uploadPreviewName"></span>
+          <div class="upload-preview-info">
+            <img id="uploadThumb" class="upload-thumb" alt="Pré-visualização" style="display:none">
+            <span id="uploadPreviewName"></span>
+          </div>
           <button type="button" onclick="clearUpload()" class="clear-btn" aria-label="Remover ficheiro">✕</button>
         </div>
         <div class="input-row">
-          <textarea id="userInput" placeholder="Escreve aqui a tua resposta, pergunta, ou resolução para corrigir… (Ctrl+Enter para enviar)"
+          <textarea id="userInput" placeholder="Escreve aqui a tua resposta, pergunta, ou resolução para corrigir… (Enter para enviar, Shift+Enter nova linha)"
                     onkeydown="handleKey(event)"></textarea>
           <div class="input-actions">
+            <button type="button" class="btn-mic" id="btnMic" onclick="toggleVoiceInput()" title="Ditar pergunta por voz (PT)" aria-label="Ditar por microfone">🎤</button>
             <button type="button" class="btn-send" id="btnSend" onclick="sendMessage()" aria-label="Enviar mensagem">➤</button>
           </div>
         </div>
-        <div class="input-hint" id="inputHint">Ctrl+Enter para enviar · A voz lê automaticamente as respostas do professor</div>
+        <div class="input-hint" id="inputHint">Enter para enviar (Shift+Enter nova linha) · A voz lê automaticamente as respostas do professor</div>
+      </div>
+    </div>
+
+    <!-- TAB: FORMULÁRIO -->
+    <div id="tabFormulario" class="tab-pane" style="display:none">
+      <div class="tab-inner" id="formularioContent">
+        <!-- Preenchido por JS -->
       </div>
     </div>
 
