@@ -8,8 +8,12 @@ let uploadedText    = "";
 let uploadedName    = "";
 let uploadedIsText  = false;
 let isSending       = false;
+const CHAT_STORAGE_KEY   = "acfes_mat_chat_v1";
+const ERRORS_STORAGE_KEY = "acfes_mat_errors_v1";
+
 let currentTopic    = "Prova Geral";
 let sessionHistory  = loadHistory();
+let errorNotebook   = loadErrorNotebook();
 
 const CHAPTERS = [
   { id: "A. Estatística", label: "📊 A. Estatística", color: "#0e7490", promptKey: "tema_estatistica", keywords: /estatística|média|moda|mediana|frequênc|variância|desvio padrão|gráfico de barras/i },
@@ -35,8 +39,6 @@ function inferTopicFromText(text) {
   return best;
 }
 
-const CHAT_STORAGE_KEY = "acfes_mat_chat_v1";
-
 const audio = document.getElementById("audioPlayer");
 
 const GREETING_TEXT =
@@ -52,6 +54,85 @@ function loadHistory() {
   } catch {
     return [];
   }
+}
+
+function loadErrorNotebook() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ERRORS_STORAGE_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveErrorNotebook() {
+  try {
+    localStorage.setItem(ERRORS_STORAGE_KEY, JSON.stringify(errorNotebook.slice(-50)));
+  } catch {}
+  updateErrorsBadge();
+}
+
+function updateErrorsBadge() {
+  const badge = document.getElementById("errorsBadge");
+  if (!badge) return;
+  const count = errorNotebook.length;
+  badge.textContent = String(count);
+  badge.style.display = count > 0 ? "inline-flex" : "none";
+}
+
+function addErrorEntry(questionText, noteText = "", explicitTopic = null) {
+  const cleanQ = String(questionText || "").trim();
+  if (!cleanQ) return false;
+  const snippet = cleanQ.slice(0, 320);
+  if (errorNotebook.some(e => e.question.slice(0, 120) === snippet.slice(0, 120))) {
+    return false;
+  }
+  const topic = explicitTopic || inferTopicFromText(cleanQ + " " + noteText) || currentTopic || "Prova Geral";
+  errorNotebook.push({
+    id: Date.now() + Math.floor(Math.random() * 1000),
+    date: new Date().toLocaleDateString("pt-PT"),
+    topic,
+    question: snippet,
+    note: String(noteText || "").trim().slice(0, 220),
+  });
+  saveErrorNotebook();
+  renderProgresso();
+  return true;
+}
+
+function maybeAutoRecordError(replyText) {
+  const looksWrong =
+    replyText.includes("❌") ||
+    /(?:resposta|opção)\s+(?:está\s+)?(?:incorret[ao]|errad[ao])|não\s+(?:está\s+corret[ao]|é\s+a\s+opção\s+correta)/i.test(replyText);
+
+  if (!looksWrong) return;
+
+  let sourceQuestion = "";
+  for (let i = messages.length - 3; i >= 0; i--) {
+    if (messages[i].role === "assistant") {
+      sourceQuestion = messages[i].content;
+      break;
+    }
+  }
+  if (!sourceQuestion && messages.length >= 2) {
+    sourceQuestion = messages[messages.length - 2].content;
+  }
+  addErrorEntry(sourceQuestion || replyText, replyText);
+}
+
+function reviewErrorItem(id) {
+  const item = errorNotebook.find(e => e.id === id);
+  if (!item) return;
+  currentTopic = item.topic || currentTopic;
+  sendMessage(
+    `Quero rever um erro anterior do meu Caderno de Erros (${item.topic}):\n\n"${item.question}"\n\nExplica brevemente o ponto-chave onde costuma haver erro e dá-me um exercício novo parecido (sem calculadora) para eu confirmar que já domino.`
+  );
+}
+
+function markErrorMastered(id) {
+  errorNotebook = errorNotebook.filter(e => e.id !== id);
+  saveErrorNotebook();
+  renderProgresso();
 }
 
 function saveChatState() {
@@ -103,11 +184,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const autoToggle = document.getElementById("autoVoiceToggle");
   if (autoToggle) autoToggle.checked = autoVoice;
   setVoiceSpeed(voiceSpeed, false);
+  initMathKeypad();
   updateInputHint();
 
   renderPrograma();
   renderFormulario();
   renderProgresso();
+  updateErrorsBadge();
   initExamTimer();
 
   if (!restoreChatState()) {
@@ -286,6 +369,13 @@ function renderMessage(role, content, options = {}) {
   renderMathInNode(txt);
   bubble.appendChild(txt);
 
+  if (role === "assistant" && !isSystemNotice && !isGreeting) {
+    const detectedExprs = extractPlottableFunctions(content);
+    if (detectedExprs.length > 0) {
+      bubble.appendChild(createFunctionGraphCard(detectedExprs[0], detectedExprs));
+    }
+  }
+
   if (role === "assistant" && !isSystemNotice) {
     // Se for uma questão de Escolha Múltipla (A–E), mostra botões interativos
     const mcLetters = !isGreeting ? detectMultipleChoiceOptions(content) : null;
@@ -384,8 +474,19 @@ function renderMessage(role, content, options = {}) {
       btnAnother.onclick = () =>
         sendMessage("Dá-me outro exercício semelhante ao anterior para eu praticar mais (sem calculadora).");
 
+      const btnSaveErr = document.createElement("button");
+      btnSaveErr.type = "button";
+      btnSaveErr.className = "msg-btn btn-bookmark";
+      btnSaveErr.textContent = "📌 Guardar nos Erros";
+      btnSaveErr.onclick = () => {
+        const added = addErrorEntry(content, "");
+        btnSaveErr.textContent = added ? "✅ Guardado" : "📌 Já guardado";
+        btnSaveErr.disabled = true;
+      };
+
       actions.appendChild(btnSimpler);
       actions.appendChild(btnAnother);
+      actions.appendChild(btnSaveErr);
     }
 
     bubble.appendChild(actions);
@@ -610,6 +711,7 @@ async function sendMessage(overrideText = null) {
       }
 
       extractAndRecordGrade(data.text);
+      maybeAutoRecordError(data.text);
     }
   } catch (e) {
     showTyping(false);
@@ -656,6 +758,42 @@ function handleKey(e) {
     e.preventDefault();
     sendMessage();
   }
+}
+
+/* ── TECLADO DE SÍMBOLOS MATEMÁTICOS ── */
+const KEYPAD_STORAGE_KEY = "acfes_mat_keypad_open";
+
+function initMathKeypad() {
+  const isOpen = localStorage.getItem(KEYPAD_STORAGE_KEY) !== "false";
+  applyMathKeypadState(isOpen);
+}
+
+function toggleMathKeypad() {
+  const keypad = document.getElementById("mathKeypad");
+  if (!keypad) return;
+  const nextOpen = keypad.classList.contains("collapsed");
+  localStorage.setItem(KEYPAD_STORAGE_KEY, String(nextOpen));
+  applyMathKeypadState(nextOpen);
+}
+
+function applyMathKeypadState(open) {
+  const keypad = document.getElementById("mathKeypad");
+  const btn = document.getElementById("btnToggleKeypad");
+  if (keypad) keypad.classList.toggle("collapsed", !open);
+  if (btn) btn.classList.toggle("active", open);
+}
+
+function insertMathSymbol(symbol, cursorBack = 0) {
+  const inp = document.getElementById("userInput");
+  if (!inp || inp.disabled) return;
+  const start = inp.selectionStart ?? inp.value.length;
+  const end = inp.selectionEnd ?? inp.value.length;
+  const before = inp.value.slice(0, start);
+  const after = inp.value.slice(end);
+  inp.value = before + symbol + after;
+  const pos = Math.max(0, start + symbol.length - cursorBack);
+  inp.focus();
+  inp.setSelectionRange(pos, pos);
 }
 
 function setInputDisabled(dis) {
@@ -1280,6 +1418,29 @@ function renderProgresso() {
     }).join("")}
   </div>`;
 
+  // Secção: Caderno de Erros ("Rever Erros")
+  html += `<div class="errors-card">
+    <div class="topic-card-head">📌 CADERNO DE ERROS A REVER (${errorNotebook.length})</div>`;
+
+  if (errorNotebook.length === 0) {
+    html += `<div class="errors-empty">Sem erros pendentes! Quando errares um exercício ou clicares em <strong>📌 Guardar nos Erros</strong> numa resposta, o exercício aparece aqui para reveres mais tarde.</div>`;
+  } else {
+    html += [...errorNotebook].reverse().map(err => `
+      <div class="error-item">
+        <div class="error-item-meta">
+          <span class="error-topic-pill">${escapeHtml(err.topic)}</span>
+          <span class="error-date">${escapeHtml(err.date)}</span>
+        </div>
+        <div class="error-snippet">${escapeHtml(err.question.replace(/\s+/g, " ").slice(0, 190))}${err.question.length > 190 ? "…" : ""}</div>
+        <div class="error-actions">
+          <button type="button" class="err-btn err-review" onclick="reviewErrorItem(${err.id})">🔁 Rever agora</button>
+          <button type="button" class="err-btn err-done" onclick="markErrorMastered(${err.id})">✅ Dominado</button>
+        </div>
+      </div>
+    `).join("");
+  }
+  html += `</div>`;
+
   if (sessionHistory.length === 0) {
     html += `<div class="empty-state"><div class="empty-icon">📭</div><div>Ainda não tens sessões corrigidas.<br><small>Resolve exercícios → carrega a resolução (ou cola no chat) → recebe nota em 20 valores.</small></div></div>`;
     container.innerHTML = html;
@@ -1349,6 +1510,112 @@ function clearHistory() {
   sessionHistory = [];
   localStorage.removeItem("acfes_mat_history");
   renderProgresso();
+}
+
+/* ── EXPORTAR / IMPORTAR BACKUP (.JSON) ── */
+function exportBackupJSON() {
+  const payload = {
+    app: "ACFES_M23_MATEMATICA",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    sessionHistory,
+    errorNotebook,
+    chat: {
+      messages: messages.slice(-40),
+      uiMessages: uiMessages.slice(-60),
+    },
+    preferences: {
+      voice: voiceKey,
+      voiceSpeed,
+      autoVoice,
+    },
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `ACFES_M23_Backup_${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function importBackupJSON(input) {
+  const file = input.files[0];
+  if (!file) return;
+  input.value = "";
+
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = JSON.parse(e.target.result || "{}");
+      if (!data || data.app !== "ACFES_M23_MATEMATICA") {
+        throw new Error("Ficheiro não reconhecido como backup desta aplicação.");
+      }
+
+      const histCount = Array.isArray(data.sessionHistory) ? data.sessionHistory.length : 0;
+      const errCount  = Array.isArray(data.errorNotebook) ? data.errorNotebook.length : 0;
+      const msgCount  = Array.isArray(data.chat?.uiMessages) ? data.chat.uiMessages.length : 0;
+
+      if (!confirm(`Importar este backup?\n\n• ${histCount} sessões corrigidas\n• ${errCount} itens no Caderno de Erros\n• ${msgCount} mensagens de conversa\n\nIsto substitui os dados atuais neste browser.`)) {
+        return;
+      }
+
+      if (Array.isArray(data.sessionHistory)) {
+        sessionHistory = data.sessionHistory;
+        localStorage.setItem("acfes_mat_history", JSON.stringify(sessionHistory));
+      }
+      if (Array.isArray(data.errorNotebook)) {
+        errorNotebook = data.errorNotebook;
+        saveErrorNotebook();
+      }
+      if (data.preferences) {
+        if (data.preferences.voice) {
+          saveVoice(data.preferences.voice);
+          const vs = document.getElementById("voiceSelect");
+          if (vs) vs.value = voiceKey;
+        }
+        if (typeof data.preferences.voiceSpeed === "number") {
+          setVoiceSpeed(data.preferences.voiceSpeed, true);
+        }
+        if (typeof data.preferences.autoVoice === "boolean") {
+          saveAutoVoice(data.preferences.autoVoice);
+          const at = document.getElementById("autoVoiceToggle");
+          if (at) at.checked = autoVoice;
+        }
+      }
+      if (data.chat && Array.isArray(data.chat.uiMessages)) {
+        messages = Array.isArray(data.chat.messages) ? data.chat.messages : [];
+        uiMessages = data.chat.uiMessages;
+        saveChatState();
+        const container = document.getElementById("messages");
+        if (container) {
+          container.innerHTML = "";
+          if (uiMessages.length > 0) {
+            uiMessages.forEach(item => {
+              renderMessage(item.role, item.content, {
+                isSystemNotice: Boolean(item.isSystemNotice),
+                isGreeting: Boolean(item.isGreeting),
+                skipPersist: true,
+              });
+            });
+          } else {
+            renderMessage("assistant", GREETING_TEXT, { isGreeting: true, skipPersist: true });
+          }
+        }
+      }
+
+      renderProgresso();
+      updateErrorsBadge();
+      alert("Backup importado com sucesso!");
+    } catch (err) {
+      alert("Erro ao importar backup: " + err.message);
+    }
+  };
+  reader.readAsText(file);
 }
 
 /* ── PROGRAMA ── */
@@ -1590,4 +1857,481 @@ function renderFormulario(filterText = "") {
   } else {
     renderMathInNode(bodyWrap);
   }
+}
+
+/* ── GRÁFICOS INTERATIVOS DE FUNÇÕES (PARSER SEGURO + SVG) ── */
+function normalizeGraphExpr(raw) {
+  let s = String(raw || "").trim();
+  s = s.replace(/\\\(|\\\)|\\\[|\\\]|\$\$/g, "").replace(/\$/g, "");
+  s = s.replace(/^(?:[fghpFGH]\s*\(\s*x\s*\)|y)\s*=\s*/i, "");
+  s = s.replace(/\\(?:left|right|displaystyle)/g, "");
+  for (let k = 0; k < 4; k++) {
+    const next = s.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, "(($1)/($2))");
+    if (next === s) break;
+    s = next;
+  }
+  s = s.replace(/\\sqrt\{([^{}]+)\}/g, "sqrt($1)");
+  s = s.replace(/\\(ln|log|sin|cos|tan|sen|tg|exp|abs)\b/g, "$1");
+  s = s.replace(/\\cdot|\\times/g, "*").replace(/\\pi/g, "pi");
+  s = s.replace(/−|–|—/g, "-").replace(/×|·/g, "*").replace(/÷/g, "/");
+  s = s.replace(/√\s*\(/g, "sqrt(").replace(/√\s*([0-9a-zA-Z]+)/g, "sqrt($1)");
+  s = s.replace(/²/g, "^2").replace(/³/g, "^3");
+  s = s.replace(/π/g, "pi");
+  s = s.replace(/\^\{([^{}]+)\}/g, "^($1)");
+  s = s.replace(/(\d),(\d)/g, "$1.$2");
+  s = s.replace(/\|([^|]+)\|/g, "abs($1)");
+  s = s.replace(/[.,;:\s]+$/, "").trim();
+  return s;
+}
+
+function compileMathExpr(rawExpr) {
+  const expr = normalizeGraphExpr(rawExpr);
+  if (!expr || expr.length > 120) return null;
+
+  const tokens = [];
+  let i = 0;
+  const funcs = new Set(["abs", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "sen", "tg"]);
+
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (/[0-9.]/.test(ch)) {
+      let num = "";
+      while (i < expr.length && /[0-9.]/.test(expr[i])) num += expr[i++];
+      const val = parseFloat(num);
+      if (Number.isNaN(val)) return null;
+      tokens.push({ type: "num", value: val });
+      continue;
+    }
+    if (/[a-zA-Z]/.test(ch)) {
+      let id = "";
+      while (i < expr.length && /[a-zA-Z]/.test(expr[i])) id += expr[i++];
+      const low = id.toLowerCase();
+      if (low === "x") {
+        tokens.push({ type: "var", value: "x" });
+      } else if (low === "e") {
+        tokens.push({ type: "num", value: Math.E });
+      } else if (low === "pi") {
+        tokens.push({ type: "num", value: Math.PI });
+      } else if (funcs.has(low)) {
+        tokens.push({ type: "fn", value: low });
+      } else {
+        return null;
+      }
+      continue;
+    }
+    if ("+-*/^()".includes(ch)) {
+      tokens.push({ type: ch === "(" || ch === ")" ? "paren" : "op", value: ch });
+      i++;
+      continue;
+    }
+    return null;
+  }
+
+  if (tokens.length === 0) return null;
+
+  const expanded = [];
+  for (let j = 0; j < tokens.length; j++) {
+    const cur = tokens[j];
+    const prev = expanded[expanded.length - 1];
+    if (prev) {
+      const prevEndsVal = prev.type === "num" || prev.type === "var" || (prev.type === "paren" && prev.value === ")");
+      const curStartsVal = cur.type === "var" || cur.type === "fn" || (cur.type === "paren" && cur.value === "(") || (cur.type === "num" && prev.type === "var");
+      if (prevEndsVal && curStartsVal) {
+        expanded.push({ type: "op", value: "*" });
+      }
+    }
+    expanded.push(cur);
+  }
+
+  let pos = 0;
+  const peek = () => expanded[pos];
+  const consume = () => expanded[pos++];
+
+  function parseAddSub() {
+    let node = parseMulDiv();
+    if (!node) return null;
+    while (peek() && peek().type === "op" && (peek().value === "+" || peek().value === "-")) {
+      const op = consume().value;
+      const right = parseMulDiv();
+      if (!right) return null;
+      node = { op, left: node, right };
+    }
+    return node;
+  }
+
+  function parseMulDiv() {
+    let node = parseUnary();
+    if (!node) return null;
+    while (peek() && peek().type === "op" && (peek().value === "*" || peek().value === "/")) {
+      const op = consume().value;
+      const right = parseUnary();
+      if (!right) return null;
+      node = { op, left: node, right };
+    }
+    return node;
+  }
+
+  function parseUnary() {
+    if (peek() && peek().type === "op" && (peek().value === "+" || peek().value === "-")) {
+      const op = consume().value;
+      const operand = parseUnary();
+      if (!operand) return null;
+      return op === "-" ? { op: "neg", operand } : operand;
+    }
+    return parsePow();
+  }
+
+  function parsePow() {
+    let base = parsePrimary();
+    if (!base) return null;
+    if (peek() && peek().type === "op" && peek().value === "^") {
+      consume();
+      const expNode = parseUnary();
+      if (!expNode) return null;
+      return { op: "^", left: base, right: expNode };
+    }
+    return base;
+  }
+
+  function parsePrimary() {
+    const t = peek();
+    if (!t) return null;
+    if (t.type === "num") { consume(); return { lit: t.value }; }
+    if (t.type === "var") { consume(); return { var: "x" }; }
+    if (t.type === "fn") {
+      const fnName = consume().value;
+      let arg = null;
+      if (peek() && peek().type === "paren" && peek().value === "(") {
+        consume();
+        arg = parseAddSub();
+        if (!arg || !peek() || peek().value !== ")") return null;
+        consume();
+      } else {
+        arg = parsePrimary();
+      }
+      return arg ? { fn: fnName, arg } : null;
+    }
+    if (t.type === "paren" && t.value === "(") {
+      consume();
+      const inner = parseAddSub();
+      if (!inner || !peek() || peek().value !== ")") return null;
+      consume();
+      return inner;
+    }
+    return null;
+  }
+
+  const ast = parseAddSub();
+  if (!ast || pos !== expanded.length) return null;
+
+  function evalAst(node, x) {
+    if ("lit" in node) return node.lit;
+    if ("var" in node) return x;
+    if (node.op === "neg") return -evalAst(node.operand, x);
+    if (node.fn) {
+      const v = evalAst(node.arg, x);
+      switch (node.fn) {
+        case "abs": return Math.abs(v);
+        case "sqrt": return v < 0 ? NaN : Math.sqrt(v);
+        case "ln": return v <= 0 ? NaN : Math.log(v);
+        case "log": return v <= 0 ? NaN : Math.log10(v);
+        case "exp": return Math.exp(v);
+        case "sin": case "sen": return Math.sin(v);
+        case "cos": return Math.cos(v);
+        case "tan": case "tg": return Math.tan(v);
+        default: return NaN;
+      }
+    }
+    const l = evalAst(node.left, x);
+    const r = evalAst(node.right, x);
+    switch (node.op) {
+      case "+": return l + r;
+      case "-": return l - r;
+      case "*": return l * r;
+      case "/": return Math.abs(r) < 1e-12 ? NaN : l / r;
+      case "^": return Math.pow(l, r);
+      default: return NaN;
+    }
+  }
+
+  const fn = x => {
+    const y = evalAst(ast, x);
+    return Number.isFinite(y) ? y : NaN;
+  };
+
+  let validSamples = 0;
+  for (let s = -10; s <= 10; s += 0.5) {
+    if (Number.isFinite(fn(s))) validSamples++;
+  }
+  if (validSamples < 3) return null;
+
+  return { expr, fn };
+}
+
+function extractPlottableFunctions(text) {
+  const candidates = [];
+  const seen = new Set();
+  const regex = /(?:[fgh]\s*\(\s*x\s*\)|y)\s*=\s*([^\n,;]+)/gi;
+  let m;
+  while ((m = regex.exec(text)) !== null) {
+    let raw = m[1].split(/\\\)|\\\]|\$|(?:\s+(?:e|para|onde|com|tem|passa|é|no|na)\b)/i)[0].trim();
+    const compiled = compileMathExpr(raw);
+    if (compiled && compiled.expr.includes("x") && !seen.has(compiled.expr)) {
+      seen.add(compiled.expr);
+      candidates.push(compiled.expr);
+      if (candidates.length >= 3) break;
+    }
+  }
+  return candidates;
+}
+
+function createFunctionGraphCard(initialExpr, suggestions = [], isStandalone = false) {
+  const card = document.createElement("div");
+  card.className = "graph-card";
+
+  let currentExpr = initialExpr || "x^2 - 4";
+  let range = 8;
+
+  const head = document.createElement("div");
+  head.className = "graph-head";
+  head.innerHTML = `<span class="graph-title">📈 Gráfico Interativo</span>`;
+
+  const controls = document.createElement("div");
+  controls.className = "graph-controls";
+
+  const btnIn = document.createElement("button");
+  btnIn.type = "button"; btnIn.className = "graph-ctrl-btn"; btnIn.textContent = "＋"; btnIn.title = "Ampliar";
+  btnIn.onclick = () => { range = Math.max(2, Math.round(range * 0.65)); draw(); };
+
+  const btnOut = document.createElement("button");
+  btnOut.type = "button"; btnOut.className = "graph-ctrl-btn"; btnOut.textContent = "－"; btnOut.title = "Afastar";
+  btnOut.onclick = () => { range = Math.min(40, Math.round(range * 1.5)); draw(); };
+
+  const btnReset = document.createElement("button");
+  btnReset.type = "button"; btnReset.className = "graph-ctrl-btn"; btnReset.textContent = "↺"; btnReset.title = "Repor escala";
+  btnReset.onclick = () => { range = 8; draw(); };
+
+  controls.append(btnIn, btnOut, btnReset);
+  head.appendChild(controls);
+
+  const inputRow = document.createElement("div");
+  inputRow.className = "graph-input-row";
+  const prefix = document.createElement("span");
+  prefix.className = "graph-fx-label";
+  prefix.textContent = "f(x) =";
+  const exprInput = document.createElement("input");
+  exprInput.type = "text";
+  exprInput.className = "graph-expr-input";
+  exprInput.value = currentExpr;
+  exprInput.placeholder = "ex.: x^2 - 4x + 3, ln(x), |x-2|, e^x";
+  exprInput.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); currentExpr = exprInput.value; draw(); } };
+  const btnDraw = document.createElement("button");
+  btnDraw.type = "button";
+  btnDraw.className = "graph-draw-btn";
+  btnDraw.textContent = "Desenhar";
+  btnDraw.onclick = () => { currentExpr = exprInput.value; draw(); };
+  inputRow.append(prefix, exprInput, btnDraw);
+
+  const chipList = suggestions.length > 1
+    ? suggestions
+    : (isStandalone ? ["2x + 1", "x^2 - 4", "|x - 2|", "e^x", "ln(x)", "1/(x - 1)", "sin(x)"] : []);
+
+  let chipsRow = null;
+  if (chipList.length > 0) {
+    chipsRow = document.createElement("div");
+    chipsRow.className = "graph-chips";
+    chipList.forEach(ex => {
+      const c = document.createElement("button");
+      c.type = "button";
+      c.className = "graph-chip";
+      c.textContent = `f(x) = ${ex}`;
+      c.onclick = () => { currentExpr = ex; exprInput.value = ex; draw(); };
+      chipsRow.appendChild(c);
+    });
+  }
+
+  const svgWrap = document.createElement("div");
+  svgWrap.className = "graph-svg-wrap";
+
+  const infoRow = document.createElement("div");
+  infoRow.className = "graph-info";
+
+  card.append(head, inputRow);
+  if (chipsRow) card.appendChild(chipsRow);
+  card.append(svgWrap, infoRow);
+
+  function draw() {
+    const compiled = compileMathExpr(currentExpr);
+    if (!compiled) {
+      svgWrap.innerHTML = `<div class="graph-error">Expressão inválida ou simbólica. Usa apenas <code>x</code> e números (ex.: <code>2x + 1</code>, <code>x^2 - 4</code>, <code>ln(x)</code>).</div>`;
+      infoRow.textContent = "";
+      return;
+    }
+
+    const W = 420, H = 220, pad = 26;
+    const xMin = -range, xMax = range;
+    const yMin = -range * 0.65, yMax = range * 0.65;
+    const sx = x => pad + ((x - xMin) / (xMax - xMin)) * (W - pad * 2);
+    const sy = y => H - pad - ((y - yMin) / (yMax - yMin)) * (H - pad * 2);
+    const invSx = px => xMin + ((px - pad) / (W - pad * 2)) * (xMax - xMin);
+
+    const step = range <= 4 ? 1 : range <= 10 ? 2 : range <= 20 ? 5 : 10;
+    let gridSvg = "";
+    for (let gx = Math.ceil(xMin / step) * step; gx <= xMax; gx += step) {
+      const px = sx(gx);
+      gridSvg += `<line x1="${px}" y1="${pad}" x2="${px}" y2="${H - pad}" stroke="#ffffff12" stroke-width="1"/>`;
+      if (gx !== 0) {
+        gridSvg += `<text x="${px}" y="${sy(0) + 12}" font-size="8.5" fill="#7a9cc0" text-anchor="middle">${gx}</text>`;
+      }
+    }
+    for (let gy = Math.ceil(yMin / step) * step; gy <= yMax; gy += step) {
+      const py = sy(gy);
+      gridSvg += `<line x1="${pad}" y1="${py}" x2="${W - pad}" y2="${py}" stroke="#ffffff12" stroke-width="1"/>`;
+      if (gy !== 0) {
+        gridSvg += `<text x="${sx(0) - 5}" y="${py + 3}" font-size="8.5" fill="#7a9cc0" text-anchor="end">${gy}</text>`;
+      }
+    }
+
+    const N = 320;
+    const segments = [];
+    let curSeg = [];
+    const zeros = [];
+    let prevX = null, prevY = null;
+
+    for (let k = 0; k <= N; k++) {
+      const x = xMin + (k / N) * (xMax - xMin);
+      const y = compiled.fn(x);
+      const inBounds = Number.isFinite(y) && y >= yMin - range * 1.5 && y <= yMax + range * 1.5;
+
+      if (prevY !== null && Number.isFinite(y) && Math.abs(y - prevY) < range * 1.2) {
+        if (Math.abs(y) < 1e-4) {
+          zeros.push(x);
+        } else if ((prevY < 0 && y > 0) || (prevY > 0 && y < 0)) {
+          let a = prevX, b = x, fa = prevY;
+          for (let it = 0; it < 16; it++) {
+            const mid = (a + b) / 2;
+            const fm = compiled.fn(mid);
+            if (!Number.isFinite(fm)) break;
+            if ((fa < 0 && fm < 0) || (fa > 0 && fm > 0)) { a = mid; fa = fm; } else { b = mid; }
+          }
+          const z = (a + b) / 2;
+          if (Math.abs(compiled.fn(z)) < 0.05) zeros.push(z);
+        }
+      }
+
+      if (inBounds) {
+        if (prevY !== null && Math.abs(y - prevY) > range * 1.8) {
+          if (curSeg.length > 1) segments.push(curSeg);
+          curSeg = [];
+        }
+        curSeg.push(`${sx(x).toFixed(1)},${sy(y).toFixed(1)}`);
+      } else if (curSeg.length > 1) {
+        segments.push(curSeg);
+        curSeg = [];
+      }
+      prevX = x;
+      prevY = Number.isFinite(y) ? y : null;
+    }
+    if (curSeg.length > 1) segments.push(curSeg);
+
+    const cleanZeros = [];
+    zeros.forEach(z => {
+      const rounded = Math.abs(z) < 1e-3 ? 0 : Number(z.toFixed(2));
+      if (!cleanZeros.some(u => Math.abs(u - rounded) < 0.08)) cleanZeros.push(rounded);
+    });
+
+    const y0 = compiled.fn(0);
+    const hasY0 = Number.isFinite(y0) && y0 >= yMin && y0 <= yMax;
+
+    const clipId = "gclip_" + Math.random().toString(36).slice(2, 8);
+    const pathsSvg = segments
+      .map(pts => `<polyline points="${pts.join(" ")}" fill="none" stroke="#22d3ee" stroke-width="2.2" stroke-linejoin="round"/>`)
+      .join("");
+
+    const zeroDots = cleanZeros
+      .slice(0, 6)
+      .map(z => `<circle cx="${sx(z).toFixed(1)}" cy="${sy(0).toFixed(1)}" r="3.8" fill="#fbbf24" stroke="#07101e" stroke-width="1.5"/>`)
+      .join("");
+
+    const y0Dot = hasY0
+      ? `<circle cx="${sx(0).toFixed(1)}" cy="${sy(y0).toFixed(1)}" r="3.8" fill="#34d399" stroke="#07101e" stroke-width="1.5"/>`
+      : "";
+
+    svgWrap.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" class="graph-svg" role="img" aria-label="Gráfico de f(x) = ${escapeHtml(compiled.expr)}">
+        <defs><clipPath id="${clipId}"><rect x="${pad}" y="${pad}" width="${W - pad * 2}" height="${H - pad * 2}"/></clipPath></defs>
+        ${gridSvg}
+        <line x1="${pad}" y1="${sy(0)}" x2="${W - pad}" y2="${sy(0)}" stroke="#94a3b8" stroke-width="1.3"/>
+        <line x1="${sx(0)}" y1="${pad}" x2="${sx(0)}" y2="${H - pad}" stroke="#94a3b8" stroke-width="1.3"/>
+        <text x="${W - pad + 6}" y="${sy(0) + 3}" font-size="9.5" fill="#cbd5e1">x</text>
+        <text x="${sx(0) + 5}" y="${pad - 6}" font-size="9.5" fill="#cbd5e1">y</text>
+        <g clip-path="url(#${clipId})">${pathsSvg}${zeroDots}${y0Dot}</g>
+        <g class="graph-hover-layer" style="display:none">
+          <line class="gh-vx" x1="0" y1="${pad}" x2="0" y2="${H - pad}" stroke="#22d3ee55" stroke-dasharray="3 3"/>
+          <circle class="gh-dot" cx="0" cy="0" r="4.5" fill="#22d3ee" stroke="#07101e" stroke-width="2"/>
+        </g>
+      </svg>
+    `;
+
+    const svgEl = svgWrap.querySelector("svg");
+    const hoverLayer = svgWrap.querySelector(".graph-hover-layer");
+    const ghVx = svgWrap.querySelector(".gh-vx");
+    const ghDot = svgWrap.querySelector(".gh-dot");
+
+    const summaryParts = [];
+    if (cleanZeros.length > 0) summaryParts.push(`🟡 Zeros: x ≈ ${cleanZeros.slice(0, 5).join(", ")}`);
+    if (hasY0) summaryParts.push(`🟢 f(0) = ${Number(y0.toFixed(2))}`);
+    const baseInfo = summaryParts.join(" · ") || "Passa o rato sobre o gráfico para ler coordenadas (x, f(x)).";
+    infoRow.textContent = baseInfo;
+
+    svgEl.addEventListener("mousemove", e => {
+      const rect = svgEl.getBoundingClientRect();
+      const px = ((e.clientX - rect.left) / rect.width) * W;
+      if (px < pad || px > W - pad) { hoverLayer.style.display = "none"; infoRow.textContent = baseInfo; return; }
+      const xv = invSx(px);
+      const yv = compiled.fn(xv);
+      if (!Number.isFinite(yv) || yv < yMin || yv > yMax) {
+        hoverLayer.style.display = "none";
+        infoRow.textContent = `x = ${xv.toFixed(2)} · f(x) fora da janela / indefinido`;
+        return;
+      }
+      hoverLayer.style.display = "";
+      ghVx.setAttribute("x1", px.toFixed(1));
+      ghVx.setAttribute("x2", px.toFixed(1));
+      ghDot.setAttribute("cx", px.toFixed(1));
+      ghDot.setAttribute("cy", sy(yv).toFixed(1));
+      infoRow.textContent = `📍 x = ${xv.toFixed(2)}  →  f(x) = ${yv.toFixed(2)}` + (summaryParts.length ? `  |  ${baseInfo}` : "");
+    });
+
+    svgEl.addEventListener("mouseleave", () => {
+      hoverLayer.style.display = "none";
+      infoRow.textContent = baseInfo;
+    });
+  }
+
+  draw();
+  return card;
+}
+
+function openGraphExplorer(initialExpr = "x^2 - 4") {
+  setTab("aula");
+  closeSidebar();
+  const wrap = document.createElement("div");
+  wrap.className = "msg-wrap";
+  const av = document.createElement("div");
+  av.className = "msg-avatar prof-mat";
+  av.textContent = "📈";
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble prof";
+  bubble.style.maxWidth = "86%";
+  const label = document.createElement("div");
+  label.className = "msg-label mat";
+  label.textContent = "EXPLORADOR DE GRÁFICOS";
+  bubble.appendChild(label);
+  bubble.appendChild(createFunctionGraphCard(initialExpr, [], true));
+  wrap.append(av, bubble);
+  const container = document.getElementById("messages");
+  container.appendChild(wrap);
+  container.scrollTop = container.scrollHeight;
 }

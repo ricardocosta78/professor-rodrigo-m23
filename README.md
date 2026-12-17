@@ -64,7 +64,10 @@ As vozes Microsoft Neural (`edge-tts`) requerem ligação à internet. Podes ati
 - **Correção de resoluções (TXT, PDF e Fotos)**: extração automática de texto em PDFs e leitura de fotos de resoluções manuscritas (via visão Groq)
 - **Exportação PDF**: descarrega mensagens individuais (aula, prova, correção) ou toda a sessão num único PDF (**📄 PDF Sessão**)
 - **Voz neural + microfone**: 4 vozes PT-PT/PT-BR, controlo de velocidade (`0.85×`, `1×`, `1.15×`), toggle de leitura automática e ditado por microfone (Web Speech API / Groq Whisper)
-- **Progresso por capítulo (A–E)** + **persistência automática da conversa** no `localStorage`
+- **Teclado de símbolos matemáticos** junto à caixa de texto (`²`, `³`, `√`, `π`, `≤`, `≥`, `≠`, `∞`, `ln()`, `e^x`, `C(n,k)`, `lim`, `f'(x)`)
+- **Gráficos interativos de funções** diretamente no chat (e via **📈 Explorador de Gráficos**), com zoom, coordenadas ao passar o rato, zeros, `f(0)` e edição ao vivo
+- **Caderno de Erros ("Rever Erros")** com captura automática de respostas erradas e revisão direcionada
+- **Progresso por capítulo (A–E)**, **persistência automática da conversa** e **Exportar / Importar Backup (`.json`)**
 
 ---
 

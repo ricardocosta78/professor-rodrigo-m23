@@ -32,7 +32,7 @@
   <nav class="tabs">
     <button type="button" class="tab active" data-tab="aula" onclick="setTab('aula')">💬 Aula</button>
     <button type="button" class="tab" data-tab="formulario" onclick="setTab('formulario')">📐 Formulário</button>
-    <button type="button" class="tab" data-tab="progresso" onclick="setTab('progresso')">📊 Progresso</button>
+    <button type="button" class="tab" data-tab="progresso" onclick="setTab('progresso')">📊 Progresso <span class="tab-badge" id="errorsBadge" style="display:none">0</span></button>
     <button type="button" class="tab" data-tab="programa" onclick="setTab('programa')">📋 Programa</button>
     <button type="button" class="tab tab-export" onclick="exportSessionPDF()" title="Exportar toda a conversa atual num único PDF">📄 PDF Sessão</button>
     <button type="button" class="tab tab-reset" onclick="resetConversation()" title="Limpar conversa atual e começar de novo">🔄 Nova</button>
@@ -80,6 +80,7 @@
       <button type="button" class="side-btn" onclick="quickAction('escolha_multipla')">🎯 Escolha Múltipla (A–E)</button>
       <button type="button" class="side-btn btn-accent-mat" onclick="quickAction('gerar_prova_mat')">📝 Gerar Prova-Modelo</button>
       <button type="button" class="side-btn" onclick="openExamTimer(true)">⏱ Simulado 2h00</button>
+      <button type="button" class="side-btn" onclick="openGraphExplorer()">📈 Explorador de Gráficos</button>
 
       <div class="side-section-label" style="margin-top:10px">TEMAS</div>
       <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_estatistica')">📊 A. Estatística</button>
@@ -141,6 +142,29 @@
           </div>
           <button type="button" onclick="clearUpload()" class="clear-btn" aria-label="Remover ficheiro">✕</button>
         </div>
+        <div class="math-keypad-wrap">
+          <div class="math-keypad" id="mathKeypad">
+            <button type="button" class="math-key" onclick="insertMathSymbol('²')" title="Ao quadrado">x²</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('³')" title="Ao cubo">x³</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('√()', 1)" title="Raiz quadrada">√</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('π')" title="Pi">π</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('≤')" title="Menor ou igual">≤</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('≥')" title="Maior ou igual">≥</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('≠')" title="Diferente">≠</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('∞')" title="Infinito">∞</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('×')" title="Multiplicação">×</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('÷')" title="Divisão">÷</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('±')" title="Mais ou menos">±</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('→')" title="Tende para">→</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('ln()', 1)" title="Logaritmo natural">ln()</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('e^')" title="Exponencial">eˣ</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('C(,)', 2)" title="Combinações">C(n,k)</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('lim(x→)', 1)" title="Limite">lim</button>
+            <button type="button" class="math-key" onclick="insertMathSymbol('f\'(x) = ')" title="Derivada">f'(x)</button>
+          </div>
+          <button type="button" class="math-keypad-toggle" id="btnToggleKeypad" onclick="toggleMathKeypad()" title="Mostrar ou esconder teclado matemático">∑ Símbolos</button>
+        </div>
+
         <div class="input-row">
           <textarea id="userInput" placeholder="Escreve aqui a tua resposta, pergunta, ou resolução para corrigir… (Enter para enviar, Shift+Enter nova linha)"
                     onkeydown="handleKey(event)"></textarea>
@@ -163,7 +187,14 @@
     <!-- TAB: PROGRESSO -->
     <div id="tabProgresso" class="tab-pane" style="display:none">
       <div class="tab-inner">
-        <h2 class="tab-title">📊 Progresso</h2>
+        <div class="progresso-header">
+          <h2 class="tab-title" style="margin-bottom:0">📊 Progresso</h2>
+          <div class="backup-actions">
+            <button type="button" class="backup-btn" onclick="exportBackupJSON()">⬇ Exportar Backup</button>
+            <label class="backup-btn backup-import" for="backupFileInput">⬆ Importar Backup</label>
+            <input type="file" id="backupFileInput" accept=".json,application/json" onchange="importBackupJSON(this)" style="display:none">
+          </div>
+        </div>
         <div id="progressoContent">
           <div class="empty-state">
             <div class="empty-icon">📭</div>
