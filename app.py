@@ -5,18 +5,32 @@ Flask + edge-tts + Groq API (groq.com)
 """
 
 import asyncio
+import io
 import os
 import re
+import threading
+import time
 import uuid
+from datetime import date
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
+
 from flask import Flask, render_template, request, jsonify, send_file
 import edge_tts
-from openai import OpenAI
+from openai import OpenAI, NotFoundError
 from dotenv import load_dotenv
 
 # ── CARREGAR .ENV ───────────────────────────────────────────────────────────────
 load_dotenv()
-API_KEY = os.environ.get("GROQ_API_KEY") or os.environ.get("VITE_ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_API_KEY", "")
+API_KEY = (
+    os.environ.get("GROQ_API_KEY")
+    or os.environ.get("VITE_ANTHROPIC_API_KEY")
+    or os.environ.get("ANTHROPIC_API_KEY")
+    or ""
+).strip()
+
+if not API_KEY:
+    print("[AVISO] GROQ_API_KEY não encontrada no .env ou variáveis de ambiente.")
 
 # ── CONFIG ─────────────────────────────────────────────────────────────────────
 app = Flask(__name__)
@@ -24,7 +38,44 @@ AUDIO_DIR = Path("static/audio")
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 # Groq client (groq.com — compatível com OpenAI SDK)
-client = OpenAI(api_key=API_KEY, base_url="https://api.groq.com/openai/v1")
+client = OpenAI(api_key=API_KEY or "missing", base_url="https://api.groq.com/openai/v1")
+
+MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+MAX_TOKENS = int(os.environ.get("GROQ_MAX_TOKENS", "3072"))
+MODEL_PREFERENCES = ["llama-3.3", "gpt-oss-120b", "llama-3.1-70b", "gpt-oss-20b", "llama-3.1-8b"]
+_MODEL_LOCK = threading.Lock()
+
+
+def create_completion(messages):
+    """Chama o Groq; se o modelo não existir, escolhe um disponível na conta."""
+    global MODEL
+    if not API_KEY:
+        raise ValueError("GROQ_API_KEY não configurada no ficheiro .env.")
+
+    with _MODEL_LOCK:
+        current_model = MODEL
+
+    try:
+        return client.chat.completions.create(
+            model=current_model,
+            max_tokens=MAX_TOKENS,
+            messages=messages,
+        )
+    except NotFoundError:
+        available = [m.id for m in client.models.list().data]
+        print(f"Modelo '{current_model}' indisponível. Modelos da conta: {available}")
+        for pref in MODEL_PREFERENCES:
+            match = next((m for m in available if pref in m), None)
+            if match:
+                with _MODEL_LOCK:
+                    MODEL = match
+                print(f"A usar o modelo '{match}' (define GROQ_MODEL no .env para fixar)")
+                return client.chat.completions.create(
+                    model=match,
+                    max_tokens=MAX_TOKENS,
+                    messages=messages,
+                )
+        raise
 
 # ── VOZES DISPONÍVEIS (edge-tts PT) ───────────────────────────────────────────
 VOICES = {
@@ -59,7 +110,7 @@ MODO AULA: Quando o aluno pede para aprender um tema, segues SEMPRE:
 3. === O TEU EXERCÍCIO === (exercício similar para o aluno tentar)
 Terminas com: "Tenta resolver. Quando tiveres a resposta, mostra-ma."
 
-MODO CORREÇÃO: Analisas passo a passo, ✅ correto / ❌ errado, resolução completa, [NOTA: X/Y pontos], "💡 Dica do Professor Rodrigo:"
+MODO CORREÇÃO: Analisas passo a passo, ✅ correto / ❌ errado, resolução completa, [NOTA: X/Y pontos] por questão/passo, e quando avalias uma resolução ou prova completa terminas com "TOTAL: X/20" (escala 0 a 20) e "💡 Dica do Professor Rodrigo:".
 
 MODO ESCOLHA MÚLTIPLA: Apresentas questão com 5 opções (A-E), esperas resposta, explicas porquê cada opção está certa ou errada.
 
@@ -71,64 +122,183 @@ Nunca avanças para próximo conceito sem exercício.
 Linguagem PT-PT, rigorosa."""
 
 # ── LIMPEZA DE TEXTO PARA TTS ──────────────────────────────────────────────────
+_TTS_MATH_REPLACEMENTS = (
+    ("≤", " menor ou igual a "),
+    ("≥", " maior ou igual a "),
+    ("≠", " diferente de "),
+    ("≈", " aproximadamente igual a "),
+    ("∞", " infinito "),
+    ("√", " raiz quadrada de "),
+    ("π", " pi "),
+    ("→", " tende para "),
+    ("²", " ao quadrado"),
+    ("³", " ao cubo"),
+    ("×", " vezes "),
+)
+
+_STEP_NUMBERS_PT = {
+    "1": "um", "2": "dois", "3": "três", "4": "quatro", "5": "cinco",
+    "6": "seis", "7": "sete", "8": "oito", "9": "nove", "10": "dez",
+}
+
+
 def clean_for_tts(text: str) -> str:
     """Remove markdown e símbolos especiais para uma leitura mais natural."""
-    text = re.sub(r'✅|❌|⚠️|📌|💡|🎯|═|──|📊|🎲|📈|🔢|∂|📋|📝|🔊|⏹|📄|🧮|👋|📐|📚|🇵🇹|🇧🇷', '', text)
-    text = re.sub(r'===.*?===', lambda m: m.group().replace('===', ''), text)
-    text = re.sub(r'\[NOTA:.*?\]', lambda m: m.group().replace('[', '').replace(']', ''), text)
+    text = re.sub(r'[✅❌⚠️📌💡🎯═📊🎲📈🔢∂📋📝🔊⏹📄🧮👋📐📚🇵🇹🇧🇷📎🔍🗑🔄]', '', text)
+    text = re.sub(r'===(.*?)===', r'\1.', text)
+    text = re.sub(r'──(.*?)──', r'\1.', text)
+    text = re.sub(r'\[NOTA:(.*?)\]', r'Nota:\1.', text)
     text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
     text = re.sub(r'\*(.+?)\*', r'\1', text)
     text = re.sub(r'#{1,3}\s*', '', text)
-    text = re.sub(r'──.*?──', lambda m: m.group().replace('──', ''), text)
+    for sym, spoken in _TTS_MATH_REPLACEMENTS:
+        text = text.replace(sym, spoken)
+    text = re.sub(
+        r'\bPasso (\d+):',
+        lambda m: f"Passo {_STEP_NUMBERS_PT.get(m.group(1), m.group(1))}.",
+        text,
+    )
+    text = re.sub(r'[ \t]{2,}', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
-    text = text.replace('Passo 1:', 'Passo um.').replace('Passo 2:', 'Passo dois.').replace('Passo 3:', 'Passo três.').replace('Passo 4:', 'Passo quatro.')
     return text.strip()
+
 
 # ── TTS ASYNC ──────────────────────────────────────────────────────────────────
 async def _generate_audio(text: str, voice_id: str, output_path: str):
     communicate = edge_tts.Communicate(text, voice_id, rate="-5%", pitch="+0Hz")
     await communicate.save(output_path)
 
-def generate_tts(text: str, voice_key: str) -> str:
+
+def generate_tts(text: str, voice_key: str) -> str | None:
     """Gera áudio TTS e retorna o caminho do ficheiro."""
     voice_id = VOICES.get(voice_key, VOICES["pt_masculino_duarte"])["id"]
+    clean_text = clean_for_tts(text)[:4000]
+    if not clean_text:
+        return None
+
     filename = f"{uuid.uuid4().hex}.mp3"
-    output_path = str(AUDIO_DIR / filename)
-    clean_text = clean_for_tts(text)
-    clean_text = clean_text[:4000]
+    output_file = AUDIO_DIR / filename
     try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.run_until_complete(_generate_audio(clean_text, voice_id, output_path))
-        loop.close()
+        asyncio.run(_generate_audio(clean_text, voice_id, str(output_file)))
+        if not output_file.exists() or output_file.stat().st_size == 0:
+            output_file.unlink(missing_ok=True)
+            return None
         return f"/static/audio/{filename}"
     except Exception as e:
+        output_file.unlink(missing_ok=True)
         print(f"TTS error: {e}")
         return None
 
+
 # ── LIMPAR ÁUDIOS ANTIGOS ──────────────────────────────────────────────────────
 def cleanup_old_audio():
-    """Remove ficheiros de áudio com mais de 1 hora."""
-    import time
+    """Remove ficheiros de áudio com mais de 1 hora ou ficheiros vazios."""
+    now = time.time()
     for f in AUDIO_DIR.glob("*.mp3"):
-        if time.time() - f.stat().st_mtime > 3600:
-            f.unlink(missing_ok=True)
+        try:
+            st = f.stat()
+            if (now - st.st_mtime > 3600) or (st.st_size == 0 and now - st.st_mtime > 30):
+                f.unlink(missing_ok=True)
+        except OSError:
+            pass
+
 
 # ── GERAR PDF ──────────────────────────────────────────────────────────────────
-def generate_pdf_bytes(title: str, content: str, subtitle: str = "", kind: str = "aula") -> bytes:
+_PDF_FONT_LOCK = threading.Lock()
+_PDF_FONTS = None  # tuple (regular, bold, italic, supports_unicode)
+
+_PDF_UNICODE_FALLBACKS = (
+    ("≤", "<="), ("≥", ">="), ("≠", "!="), ("≈", "~="), ("∞", "infinito"),
+    ("√", "sqrt"), ("π", "pi"), ("→", "->"), ("∈", "pertence a"), ("∉", "nao pertence a"),
+    ("∪", " U "), ("∩", " intersecao "), ("∑", "Soma"), ("∂", "d"),
+    ("−", "-"), ("–", "-"), ("—", "-"), ("×", "x"), ("·", "."),
+    ("²", "^2"), ("³", "^3"), ("₀", "_0"), ("₁", "_1"), ("₂", "_2"), ("ₙ", "_n"),
+)
+
+
+def _get_pdf_fonts():
+    """Tenta registar uma fonte TrueType Unicode; caso contrário usa Helvetica."""
+    global _PDF_FONTS
+    with _PDF_FONT_LOCK:
+        if _PDF_FONTS is not None:
+            return _PDF_FONTS
+
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+
+        candidates = [
+            # Linux (Render / Debian / Ubuntu)
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"),
+            ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+             "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf"),
+            # Windows
+            (r"C:\Windows\Fonts\arial.ttf",
+             r"C:\Windows\Fonts\arialbd.ttf",
+             r"C:\Windows\Fonts\ariali.ttf"),
+            (r"C:\Windows\Fonts\segoeui.ttf",
+             r"C:\Windows\Fonts\segoeuib.ttf",
+             r"C:\Windows\Fonts\segoeuii.ttf"),
+        ]
+        for reg_path, bold_path, ital_path in candidates:
+            if Path(reg_path).exists() and Path(bold_path).exists():
+                try:
+                    pdfmetrics.registerFont(TTFont("AppSans", reg_path))
+                    pdfmetrics.registerFont(TTFont("AppSans-Bold", bold_path))
+                    if Path(ital_path).exists():
+                        pdfmetrics.registerFont(TTFont("AppSans-Italic", ital_path))
+                        ital_name = "AppSans-Italic"
+                    else:
+                        ital_name = "AppSans"
+                    pdfmetrics.registerFontFamily(
+                        "AppSans",
+                        normal="AppSans",
+                        bold="AppSans-Bold",
+                        italic=ital_name,
+                        boldItalic="AppSans-Bold",
+                    )
+                    _PDF_FONTS = ("AppSans", "AppSans-Bold", ital_name, True)
+                    return _PDF_FONTS
+                except Exception:
+                    continue
+
+        _PDF_FONTS = ("Helvetica", "Helvetica-Bold", "Helvetica-Oblique", False)
+        return _PDF_FONTS
+
+
+def _pdf_safe_text(text: str, supports_unicode: bool, allow_bold: bool = False) -> str:
+    """Escapa XML para ReportLab e normaliza símbolos se a fonte não for Unicode."""
+    if not supports_unicode:
+        for sym, repl in _PDF_UNICODE_FALLBACKS:
+            text = text.replace(sym, repl)
+    safe = xml_escape(text)
+    if allow_bold:
+        safe = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', safe)
+    return safe
+
+
+def generate_pdf_bytes(title: str, content: str, subtitle: str = "", kind: str = "aula") -> bytes | None:
     """Gera PDF em memória e retorna os bytes."""
     try:
         from reportlab.lib.pagesizes import A4
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.styles import ParagraphStyle
         from reportlab.lib.units import cm
         from reportlab.lib import colors
         from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
-        import io
+
+        font_reg, font_bold, font_ital, supports_unicode = _get_pdf_fonts()
 
         buf = io.BytesIO()
-        doc = SimpleDocTemplate(buf, pagesize=A4,
-                                leftMargin=2.5*cm, rightMargin=2.5*cm,
-                                topMargin=2.5*cm, bottomMargin=2.5*cm)
+        doc = SimpleDocTemplate(
+            buf,
+            pagesize=A4,
+            leftMargin=2.5 * cm,
+            rightMargin=2.5 * cm,
+            topMargin=2.5 * cm,
+            bottomMargin=2.5 * cm,
+        )
 
         color_map = {
             "aula":     colors.HexColor("#0e4a7a"),
@@ -137,35 +307,35 @@ def generate_pdf_bytes(title: str, content: str, subtitle: str = "", kind: str =
         }
         band_color = color_map.get(kind, color_map["aula"])
 
-        styles = getSampleStyleSheet()
         story = []
 
-        title_style = ParagraphStyle("Title", fontName="Helvetica-Bold", fontSize=15,
+        title_style = ParagraphStyle("Title", fontName=font_bold, fontSize=15,
                                      textColor=band_color, spaceAfter=6, leading=20)
-        sub_style   = ParagraphStyle("Sub", fontName="Helvetica-Oblique", fontSize=9,
+        t2_style    = ParagraphStyle("T2", fontName=font_bold, fontSize=13,
+                                     textColor=band_color, spaceAfter=4, leading=17)
+        sub_style   = ParagraphStyle("Sub", fontName=font_ital, fontSize=9,
                                      textColor=colors.grey, spaceAfter=4)
-        meta_style  = ParagraphStyle("Meta", fontName="Helvetica", fontSize=8,
+        meta_style  = ParagraphStyle("Meta", fontName=font_reg, fontSize=8,
                                      textColor=colors.grey, spaceAfter=12)
-        body_style  = ParagraphStyle("Body", fontName="Helvetica", fontSize=10.5,
+        body_style  = ParagraphStyle("Body", fontName=font_reg, fontSize=10.5,
                                      leading=16, spaceAfter=4)
-        head_style  = ParagraphStyle("Head", fontName="Helvetica-Bold", fontSize=11,
+        head_style  = ParagraphStyle("Head", fontName=font_bold, fontSize=11,
                                      textColor=band_color, spaceAfter=4, spaceBefore=8, leading=14)
-        step_style  = ParagraphStyle("Step", fontName="Helvetica-Bold", fontSize=10.5,
-                                     textColor=colors.HexColor("#0e4a7a"), spaceAfter=2)
-        note_style  = ParagraphStyle("Note", fontName="Helvetica-Bold", fontSize=10,
+        step_style  = ParagraphStyle("Step", fontName=font_bold, fontSize=10.5,
+                                     textColor=colors.HexColor("#0e4a7a"), spaceAfter=2, leading=15)
+        note_style  = ParagraphStyle("Note", fontName=font_bold, fontSize=10,
                                      textColor=colors.HexColor("#14532d"),
                                      backColor=colors.HexColor("#dcfce7"),
-                                     spaceAfter=4, spaceBefore=4, leftIndent=4, rightIndent=4)
+                                     spaceAfter=4, spaceBefore=4, leftIndent=4, rightIndent=4, leading=14)
 
-        from datetime import date
-        story.append(Paragraph("ACFES — Maiores de 23 Anos · Matemática", title_style))
-        story.append(Paragraph(title, ParagraphStyle("T2", fontName="Helvetica-Bold", fontSize=13, textColor=band_color, spaceAfter=4)))
+        story.append(Paragraph(_pdf_safe_text("ACFES — Maiores de 23 Anos · Matemática", supports_unicode), title_style))
+        story.append(Paragraph(_pdf_safe_text(title, supports_unicode), t2_style))
         if subtitle:
-            story.append(Paragraph(subtitle, sub_style))
-        story.append(Paragraph(f"Universidade Aberta · {date.today().strftime('%d/%m/%Y')}", meta_style))
+            story.append(Paragraph(_pdf_safe_text(subtitle, supports_unicode), sub_style))
+        story.append(Paragraph(_pdf_safe_text(f"Universidade Aberta · {date.today().strftime('%d/%m/%Y')}", supports_unicode), meta_style))
         story.append(HRFlowable(width="100%", thickness=1, color=band_color, spaceAfter=10))
 
-        clean_content = re.sub(r'[✅❌⚠️📌💡🎯📊🎲📈🔢∂📋📝🧮👋📐📚🇵🇹🇧🇷]', '', content)
+        clean_content = re.sub(r'[✅❌⚠️📌💡🎯📊🎲📈🔢📋📝🧮👋📐📚🇵🇹🇧🇷📎🔍🗑🔄]', '', content)
 
         for line in clean_content.split('\n'):
             line = line.strip()
@@ -173,21 +343,20 @@ def generate_pdf_bytes(title: str, content: str, subtitle: str = "", kind: str =
                 story.append(Spacer(1, 4))
                 continue
 
-            if re.match(r'^===.*===$', line) or re.match(r'^(Parte [AB]|── Questão)', line):
+            if re.match(r'^===.*===$', line) or re.match(r'^(Parte [AB]|── )', line):
                 clean_line = re.sub(r'===|──', '', line).strip()
-                story.append(Paragraph(clean_line, head_style))
+                story.append(Paragraph(_pdf_safe_text(clean_line, supports_unicode, allow_bold=True), head_style))
             elif re.match(r'^\[NOTA:', line):
-                story.append(Paragraph(line.replace('[', '').replace(']', ''), note_style))
+                clean_note = line.replace('[', '').replace(']', '')
+                story.append(Paragraph(_pdf_safe_text(clean_note, supports_unicode, allow_bold=True), note_style))
             elif re.match(r'^Passo \d+:', line):
-                story.append(Paragraph(line, step_style))
+                story.append(Paragraph(_pdf_safe_text(line, supports_unicode, allow_bold=True), step_style))
             else:
-                safe = line.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-                safe = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', safe)
-                story.append(Paragraph(safe, body_style))
+                story.append(Paragraph(_pdf_safe_text(line, supports_unicode, allow_bold=True), body_style))
 
         story.append(Spacer(1, 24))
         story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
-        story.append(Paragraph("Professor Virtual ACFES M23 · Matemática · Universidade Aberta", meta_style))
+        story.append(Paragraph(_pdf_safe_text("Professor Virtual ACFES M23 · Matemática · Universidade Aberta", supports_unicode), meta_style))
 
         doc.build(story)
         buf.seek(0)
@@ -195,29 +364,42 @@ def generate_pdf_bytes(title: str, content: str, subtitle: str = "", kind: str =
     except ImportError:
         return None
 
+
 # ── ROTAS ──────────────────────────────────────────────────────────────────────
 
 @app.route("/")
 def index():
     return render_template("index.html", voices=VOICES)
 
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
-    data = request.json
-    messages       = data.get("messages", [])
+    data = request.get_json(silent=True) or {}
+    raw_messages   = data.get("messages")
     voice_key      = data.get("voice", "pt_masculino_duarte")
-    generate_audio = data.get("audio", True)
+    generate_audio = bool(data.get("audio", True))
+
+    if not isinstance(raw_messages, list) or not raw_messages:
+        return jsonify({"error": "Lista de mensagens inválida ou vazia."}), 400
+
+    messages = []
+    for m in raw_messages:
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str):
+            content = m["content"].strip()
+            if content:
+                messages.append({"role": m["role"], "content": content})
+
+    if not messages:
+        return jsonify({"error": "Nenhuma mensagem válida encontrada."}), 400
 
     try:
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            max_tokens=1024,
-            messages=[{"role": "system", "content": SYSTEM_MATEMATICA}] + messages,
+        response = create_completion(
+            [{"role": "system", "content": SYSTEM_MATEMATICA}] + messages
         )
-        reply_text = response.choices[0].message.content
+        reply_text = (response.choices[0].message.content or "").strip()
 
         audio_url = None
-        if generate_audio:
+        if generate_audio and reply_text:
             cleanup_old_audio()
             audio_url = generate_tts(reply_text, voice_key)
 
@@ -225,40 +407,50 @@ def chat():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+
 @app.route("/api/voices")
 def get_voices():
     return jsonify(VOICES)
 
+
 @app.route("/api/tts", methods=["POST"])
 def tts_only():
-    data = request.json
-    text = data.get("text", "")
+    data = request.get_json(silent=True) or {}
+    text = (data.get("text") or "").strip() if isinstance(data.get("text"), str) else ""
     voice_key = data.get("voice", "pt_masculino_duarte")
     if not text:
         return jsonify({"error": "Texto vazio"}), 400
+
+    cleanup_old_audio()
     audio_url = generate_tts(text, voice_key)
     if audio_url:
         return jsonify({"audio_url": audio_url})
     return jsonify({"error": "Erro ao gerar áudio"}), 500
 
+
 @app.route("/api/pdf", methods=["POST"])
 def make_pdf():
-    data = request.json
-    title    = data.get("title", "ACFES M23 Matemática")
-    content  = data.get("content", "")
-    subtitle = data.get("subtitle", "")
-    kind     = data.get("kind", "aula")
+    data = request.get_json(silent=True) or {}
+    title    = str(data.get("title") or "ACFES M23 Matemática")
+    content  = str(data.get("content") or "")
+    subtitle = str(data.get("subtitle") or "")
+    kind     = str(data.get("kind") or "aula")
+    if kind not in ("aula", "prova", "correcao"):
+        kind = "aula"
+
+    if not content.strip():
+        return jsonify({"error": "Conteúdo vazio para gerar PDF."}), 400
 
     pdf_bytes = generate_pdf_bytes(title, content, subtitle, kind)
     if pdf_bytes is None:
         return jsonify({"error": "reportlab não instalado"}), 500
 
-    import io
+    safe_title = re.sub(r'[^A-Za-z0-9_-]+', '_', title[:30]).strip('_') or "documento"
     return send_file(
         io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
         as_attachment=True,
-        download_name=f"ACFES_M23_Mat_{kind}_{title[:30].replace(' ','_')}.pdf"
+        download_name=f"ACFES_M23_Mat_{kind}_{safe_title}.pdf",
     )
 
 if __name__ == "__main__":

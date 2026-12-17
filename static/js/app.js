@@ -1,33 +1,76 @@
 /* ── STATE ── */
-let voiceKey      = localStorage.getItem("voice") || "pt_masculino_duarte";
-let messages      = [];
-let uploadedText  = "";
-let uploadedName  = "";
-let sessionHistory = JSON.parse(localStorage.getItem("acfes_mat_history") || "[]");
+let voiceKey        = localStorage.getItem("voice") || "pt_masculino_duarte";
+let autoVoice       = localStorage.getItem("auto_voice") !== "false";
+let messages        = [];
+let uploadedText    = "";
+let uploadedName    = "";
+let uploadedIsText  = false;
+let isSending       = false;
+let sessionHistory  = loadHistory();
 
 const audio = document.getElementById("audioPlayer");
 
+const GREETING_TEXT =
+  "Olá! Sou o Professor Rodrigo. 🧮\n\n" +
+  "Tenho 28 anos de experiência a ensinar Matemática e a preparar adultos para o exame ACFES da Universidade Aberta.\n\n" +
+  "O exame dura 2 horas, vale 20 valores e NÃO permite calculadora. Com boa preparação é perfeitamente acessível.\n\n" +
+  "Escolhe um tema ou aula rápida no painel esquerdo, ou escreve-me diretamente. 📐";
+
+function loadHistory() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("acfes_mat_history") || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 /* ── INIT ── */
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("voiceSelect").value = voiceKey;
+  const voiceSelect = document.getElementById("voiceSelect");
+  if (voiceSelect) {
+    if ([...voiceSelect.options].some(o => o.value === voiceKey)) {
+      voiceSelect.value = voiceKey;
+    } else if (voiceSelect.options.length > 0) {
+      voiceKey = voiceSelect.options[0].value;
+    }
+  }
+
+  const autoToggle = document.getElementById("autoVoiceToggle");
+  if (autoToggle) autoToggle.checked = autoVoice;
+  updateInputHint();
+
   renderPrograma();
   renderProgresso();
-
-  const greeting = "Olá! Sou o Professor Rodrigo. 🧮\n\nTenho 28 anos de experiência a ensinar Matemática e a preparar adultos para o exame ACFES da Universidade Aberta.\n\nO exame dura 2 horas, vale 20 valores e NÃO permite calculadora. Com boa preparação é perfeitamente acessível.\n\nEscolhe um tema ou aula rápida no painel esquerdo, ou escreve-me directamente. 📐";
-  addMessage("assistant", greeting, false);
+  renderMessage("assistant", GREETING_TEXT);
 });
+
+/* ── SIDEBAR (MOBILE) ── */
+function toggleSidebar() {
+  document.getElementById("sidebar")?.classList.toggle("open");
+  document.getElementById("sidebarBackdrop")?.classList.toggle("open");
+}
+
+function closeSidebar() {
+  document.getElementById("sidebar")?.classList.remove("open");
+  document.getElementById("sidebarBackdrop")?.classList.remove("open");
+}
 
 /* ── TABS ── */
 function setTab(tab) {
-  ["aula","progresso","programa"].forEach(t => {
-    document.getElementById("tab" + cap(t)).style.display = t === tab ? "flex" : "none";
-    document.querySelectorAll(".tab").forEach((btn,i) => {
-      btn.classList.toggle("active", ["aula","progresso","programa"][i] === tab);
-    });
+  ["aula", "progresso", "programa"].forEach(t => {
+    const pane = document.getElementById("tab" + cap(t));
+    if (pane) pane.style.display = t === tab ? "flex" : "none";
+  });
+  document.querySelectorAll(".tab[data-tab]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.tab === tab);
   });
   if (tab === "progresso") renderProgresso();
 }
-function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+function cap(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 /* ── VOICE ── */
 function saveVoice(key) {
@@ -35,29 +78,63 @@ function saveVoice(key) {
   localStorage.setItem("voice", key);
 }
 
+function saveAutoVoice(enabled) {
+  autoVoice = Boolean(enabled);
+  localStorage.setItem("auto_voice", String(autoVoice));
+  updateInputHint();
+}
+
+function updateInputHint() {
+  const hint = document.getElementById("inputHint");
+  if (!hint) return;
+  hint.textContent = autoVoice
+    ? "Ctrl+Enter para enviar · A voz lê automaticamente as respostas do professor"
+    : "Ctrl+Enter para enviar · Leitura automática desativada (usa 🔊 Ouvir quando quiseres)";
+}
+
 function testVoice() {
   speakText("Olá, sou o Professor Rodrigo. Vamos estudar Matemática juntos, passo a passo.");
 }
 
-function speakText(text) {
-  fetch("/api/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, voice: voiceKey }),
-  })
-  .then(r => r.json())
-  .then(data => {
-    if (data.audio_url) playAudio(data.audio_url);
-  });
+async function speakText(text, btnEl = null) {
+  const originalLabel = btnEl ? btnEl.textContent : null;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "⏳ A gerar…";
+  }
+  try {
+    const res = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, voice: voiceKey }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.audio_url) {
+      throw new Error(data.error || "Erro ao gerar áudio");
+    }
+    playAudio(data.audio_url);
+    return data.audio_url;
+  } catch (e) {
+    console.error("TTS error:", e);
+    return null;
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = originalLabel;
+    }
+  }
 }
 
-function playAudio(url) {
+function playAudio(url, onErrorFallback = null) {
   stopAudio();
   audio.src = url + "?t=" + Date.now();
-  audio.play().catch(() => {});
-  setSpeaking(true);
   audio.onended = () => setSpeaking(false);
-  audio.onerror = () => setSpeaking(false);
+  audio.onerror = () => {
+    setSpeaking(false);
+    if (typeof onErrorFallback === "function") onErrorFallback();
+  };
+  setSpeaking(true);
+  audio.play().catch(() => setSpeaking(false));
 }
 
 function stopAudio() {
@@ -67,13 +144,29 @@ function stopAudio() {
 }
 
 function setSpeaking(on) {
-  document.getElementById("profAvatar").classList.toggle("speaking", on);
-  document.getElementById("speakingDot").classList.toggle("active", on);
+  document.getElementById("profAvatar")?.classList.toggle("speaking", on);
+  document.getElementById("speakingDot")?.classList.toggle("active", on);
 }
 
-/* ── MESSAGES ── */
-function addMessage(role, content, playVoice = true) {
-  messages.push({ role, content });
+/* ── CONVERSATION RESET ── */
+function resetConversation() {
+  if (isSending) return;
+  if (messages.length > 0 && !confirm("Limpar a conversa atual e começar uma nova aula?")) {
+    return;
+  }
+  stopAudio();
+  clearUpload();
+  messages = [];
+  const container = document.getElementById("messages");
+  if (container) container.innerHTML = "";
+  renderMessage("assistant", GREETING_TEXT);
+  setTab("aula");
+  closeSidebar();
+}
+
+/* ── MESSAGES (RENDERING SEPARADO DO HISTÓRICO DA API) ── */
+function renderMessage(role, content, options = {}) {
+  const { audioUrl = null, isSystemNotice = false } = options;
 
   const wrap = document.createElement("div");
   wrap.className = "msg-wrap" + (role === "user" ? " user" : "");
@@ -97,24 +190,41 @@ function addMessage(role, content, playVoice = true) {
   txt.innerHTML = formatMessage(content);
   bubble.appendChild(txt);
 
-  if (role === "assistant") {
+  if (role === "assistant" && !isSystemNotice) {
     const actions = document.createElement("div");
     actions.className = "msg-actions";
 
+    let cachedAudioUrl = audioUrl;
+    let cachedVoice = audioUrl ? voiceKey : null;
+
     const btnOuvir = document.createElement("button");
+    btnOuvir.type = "button";
     btnOuvir.className = "msg-btn btn-ouvir";
     btnOuvir.textContent = "🔊 Ouvir";
-    btnOuvir.onclick = () => speakText(content);
+    btnOuvir.onclick = async () => {
+      if (cachedAudioUrl && cachedVoice === voiceKey) {
+        playAudio(cachedAudioUrl, async () => {
+          // Se o MP3 tiver expirado no servidor, regenera uma vez
+          cachedAudioUrl = await speakText(content, btnOuvir);
+          cachedVoice = cachedAudioUrl ? voiceKey : null;
+        });
+      } else {
+        cachedAudioUrl = await speakText(content, btnOuvir);
+        cachedVoice = cachedAudioUrl ? voiceKey : null;
+      }
+    };
 
     const btnParar = document.createElement("button");
+    btnParar.type = "button";
     btnParar.className = "msg-btn btn-parar";
     btnParar.textContent = "⏹ Parar";
     btnParar.onclick = stopAudio;
 
-    const isProva    = content.includes("Parte A") || content.includes("PARTE A");
-    const isCorrecao = content.includes("[NOTA:") || content.includes("NOTA TOTAL") || content.includes("TOTAL:");
+    const isProva    = /\bParte A\b/i.test(content);
+    const isCorrecao = content.includes("[NOTA:") || /\b(NOTA\s+TOTAL|NOTA\s+FINAL|TOTAL)\s*:/i.test(content);
 
     const btnPdf = document.createElement("button");
+    btnPdf.type = "button";
     btnPdf.className = "msg-btn " + (isProva ? "btn-pdf-prova" : "btn-pdf");
     btnPdf.textContent = isProva ? "📄 PDF Prova" : isCorrecao ? "📄 PDF Correção" : "📄 PDF Aula";
     btnPdf.onclick = () => downloadPDF(content, isProva ? "prova" : isCorrecao ? "correcao" : "aula");
@@ -131,15 +241,21 @@ function addMessage(role, content, playVoice = true) {
   const container = document.getElementById("messages");
   container.appendChild(wrap);
   container.scrollTop = container.scrollHeight;
-
-  if (role === "assistant" && playVoice) {
-    speakText(content);
-  }
 }
 
-function formatMessage(text) {
-  text = text.replace(/^(===.*===)$/gm, '<span class="section-head">$1</span>');
-  text = text.replace(/^(── .*──)$/gm, '<span class="section-head">$1</span>');
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatMessage(rawText) {
+  let text = escapeHtml(rawText);
+  text = text.replace(/^(===.+?===)$/gm, '<span class="section-head">$1</span>');
+  text = text.replace(/^(── .+──)$/gm, '<span class="section-head">$1</span>');
   text = text.replace(/^(Passo \d+:)/gm, '<span class="step-head">$1</span>');
   text = text.replace(/\[NOTA:([^\]]+)\]/g, '<span class="nota-inline">[NOTA:$1]</span>');
   text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
@@ -147,16 +263,46 @@ function formatMessage(text) {
 }
 
 /* ── SEND MESSAGE ── */
-async function sendMessage(overrideText) {
+async function sendMessage(overrideText = null) {
+  if (isSending) return;
+
+  setTab("aula");
+  closeSidebar();
+
   const textarea = document.getElementById("userInput");
-  const text = overrideText || textarea.value.trim();
+  const typedText = textarea.value.trim();
+  const text = overrideText !== null ? overrideText : typedText;
 
   let userContent = text;
   let displayText = text;
 
   if (uploadedText) {
-    userContent = `[RESOLUÇÃO DO ALUNO PARA CORRIGIR]\n\n${uploadedText}\n\n${text ? `Nota do aluno: ${text}` : `Corrige detalhadamente com [NOTA: X/Y] para cada questão/passo e TOTAL: X/20 no final.`}`;
-    displayText = uploadedName ? `📎 Resolução enviada (${uploadedName})` : "📎 Resolução enviada";
+    const extraNote = overrideText !== null
+      ? (typedText ? `${typedText}\n\n${overrideText}` : overrideText)
+      : typedText;
+
+    if (!uploadedIsText && !typedText) {
+      renderMessage(
+        "assistant",
+        `📎 Carregaste **${uploadedName}**, mas ainda não escreveste nem colaste a tua resolução na caixa de texto em baixo.\n\nCola o texto das tuas respostas e volta a clicar em **Enviar para Correção**.`,
+        { isSystemNotice: true }
+      );
+      textarea.focus();
+      return;
+    }
+
+    if (uploadedIsText) {
+      userContent =
+        `[RESOLUÇÃO DO ALUNO PARA CORRIGIR — ${uploadedName}]\n\n${uploadedText}\n\n` +
+        (extraNote || "Corrige detalhadamente com [NOTA: X/Y pontos] para cada questão/passo e TOTAL: X/20 no final.");
+      displayText = typedText
+        ? `📎 Resolução enviada (${uploadedName})\n\n${typedText}`
+        : `📎 Resolução enviada (${uploadedName})`;
+    } else {
+      userContent =
+        `[RESOLUÇÃO DO ALUNO PARA CORRIGIR — referência: ${uploadedName}]\n\n${extraNote}`;
+      displayText = `📎 ${uploadedName}\n\n${typedText}`;
+    }
   }
 
   if (!userContent) return;
@@ -164,84 +310,113 @@ async function sendMessage(overrideText) {
   textarea.value = "";
   clearUpload();
 
-  addMessage("user", displayText, false);
+  // Guarda o conteúdo real no histórico para contexto futuro e mostra o resumo no chat
+  messages.push({ role: "user", content: userContent });
+  renderMessage("user", displayText);
+
+  isSending = true;
   showTyping(true);
   setInputDisabled(true);
 
   try {
-    const apiMessages = messages.slice(0, -1);
-    apiMessages.push({ role: "user", content: userContent });
-
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        messages: apiMessages,
+        messages,
         voice: voiceKey,
-        audio: true,
+        audio: autoVoice,
       }),
     });
 
     const data = await res.json();
     showTyping(false);
 
-    if (data.error) {
-      addMessage("assistant", "Erro: " + data.error + " — Verifica a tua ANTHROPIC_API_KEY no ficheiro .env.", false);
+    if (!res.ok || data.error) {
+      // Remove a última mensagem user falhada para não ficar órfã no histórico
+      messages.pop();
+      renderMessage(
+        "assistant",
+        "Erro: " + (data.error || `HTTP ${res.status}`) + " — Verifica a GROQ_API_KEY no ficheiro .env.",
+        { isSystemNotice: true }
+      );
     } else {
       messages.push({ role: "assistant", content: data.text });
-      addMessageRendered(data.text);
+      renderMessage("assistant", data.text, { audioUrl: data.audio_url });
 
-      if (data.audio_url) playAudio(data.audio_url);
-
-      // Extrai nota se for correção
-      const totalMatch = data.text.match(/TOTAL[:\s]+(\d+(?:[,\.]\d+)?)\s*\/\s*20/i);
-      if (totalMatch) {
-        const total = parseFloat(totalMatch[1].replace(",", "."));
-        const entry = {
-          id: Date.now(), date: new Date().toLocaleDateString("pt-PT"),
-          total, max: 20, pct: Math.round(total / 20 * 100),
-        };
-        sessionHistory.push(entry);
-        localStorage.setItem("acfes_mat_history", JSON.stringify(sessionHistory));
-        renderProgresso();
+      if (autoVoice && data.audio_url) {
+        playAudio(data.audio_url);
       }
+
+      extractAndRecordGrade(data.text);
     }
   } catch (e) {
     showTyping(false);
-    addMessage("assistant", "Erro de ligação. Verifica se o servidor está a correr e o ficheiro .env tem a ANTHROPIC_API_KEY. 🔄", false);
+    messages.pop();
+    renderMessage(
+      "assistant",
+      "Erro de ligação. Verifica se o servidor está a correr e o ficheiro .env tem a GROQ_API_KEY. 🔄",
+      { isSystemNotice: true }
+    );
+  } finally {
+    isSending = false;
+    setInputDisabled(false);
+    document.getElementById("userInput")?.focus();
   }
-
-  setInputDisabled(false);
-  document.getElementById("userInput").focus();
 }
 
-function addMessageRendered(content) {
-  addMessage("assistant", content, false);
+function extractAndRecordGrade(replyText) {
+  const match =
+    replyText.match(/(?:NOTA\s+TOTAL|NOTA\s+FINAL|TOTAL)[:\s]+(\d+(?:[,.]\d+)?)\s*\/\s*20\b/i) ||
+    replyText.match(/\[NOTA:\s*(\d+(?:[,.]\d+)?)\s*\/\s*20(?:\s*(?:pontos|valores))?\]/i);
+
+  if (!match) return;
+  const total = parseFloat(match[1].replace(",", "."));
+  if (Number.isNaN(total) || total < 0 || total > 20) return;
+
+  const entry = {
+    id: Date.now(),
+    date: new Date().toLocaleDateString("pt-PT"),
+    total,
+    max: 20,
+    pct: Math.round((total / 20) * 100),
+  };
+  sessionHistory.push(entry);
+  localStorage.setItem("acfes_mat_history", JSON.stringify(sessionHistory));
+  renderProgresso();
 }
 
 function handleKey(e) {
-  if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); sendMessage(); }
+  if (e.key === "Enter" && e.ctrlKey) {
+    e.preventDefault();
+    sendMessage();
+  }
 }
 
 function setInputDisabled(dis) {
-  document.getElementById("btnSend").disabled = dis;
-  document.getElementById("userInput").disabled = dis;
+  const btn = document.getElementById("btnSend");
+  const inp = document.getElementById("userInput");
+  if (btn) btn.disabled = dis;
+  if (inp) inp.disabled = dis;
 }
 
 function showTyping(show) {
   const existing = document.getElementById("typingIndicator");
   if (show && !existing) {
     const wrap = document.createElement("div");
-    wrap.className = "typing-wrap"; wrap.id = "typingIndicator";
+    wrap.className = "typing-wrap";
+    wrap.id = "typingIndicator";
     const av = document.createElement("div");
     av.className = "msg-avatar prof-mat";
     av.textContent = "🧮";
     const bubble = document.createElement("div");
     bubble.className = "typing-bubble";
     bubble.innerHTML = `<div class="typing-dots"><span class="typing-label">A calcular</span><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>`;
-    wrap.appendChild(av); wrap.appendChild(bubble);
+    wrap.appendChild(av);
+    wrap.appendChild(bubble);
     const c = document.getElementById("messages");
-    c.appendChild(wrap); c.scrollTop = c.scrollHeight;
+    c.appendChild(wrap);
+    c.scrollTop = c.scrollHeight;
   } else if (!show && existing) {
     existing.remove();
   }
@@ -282,22 +457,30 @@ function quickLesson(key) {
 
 /* ── FILE UPLOAD ── */
 function handleFileUpload(input) {
-  const file = input.files[0]; if (!file) return;
+  const file = input.files[0];
+  if (!file) return;
   uploadedName = file.name;
 
-  if (file.type === "text/plain") {
+  if (file.type === "text/plain" || file.name.toLowerCase().endsWith(".txt")) {
     const reader = new FileReader();
     reader.onload = e => {
-      uploadedText = e.target.result;
+      uploadedText = e.target.result || "";
+      uploadedIsText = true;
       showUploadPreview(file.name);
       enableCorrigir(true);
     };
     reader.readAsText(file);
   } else {
     uploadedText = `[Ficheiro carregado: ${file.name}]`;
+    uploadedIsText = false;
     showUploadPreview(file.name);
     enableCorrigir(true);
-    addMessage("assistant", `📎 Recebi o ficheiro **${file.name}**.\n\nPara PDF e imagens, por favor escreve ou cola o texto das tuas respostas na caixa em baixo. Para ficheiros .txt o conteúdo é lido automaticamente.`, false);
+    setTab("aula");
+    renderMessage(
+      "assistant",
+      `📎 Recebi o ficheiro **${file.name}**.\n\nPara PDF e imagens, por favor escreve ou cola o texto das tuas respostas na caixa em baixo e depois clica em **Enviar para Correção**. Para ficheiros .txt o conteúdo é lido automaticamente.`,
+      { isSystemNotice: true }
+    );
   }
   input.value = "";
 }
@@ -309,12 +492,18 @@ function showUploadPreview(name) {
   nameEl.textContent = "📎 " + name.substring(0, 40);
 
   const badgeMat = document.getElementById("uploadedNameMat");
-  if (badgeMat) { badgeMat.textContent = "✅ " + name.substring(0, 18); badgeMat.style.display = "block"; }
+  if (badgeMat) {
+    badgeMat.textContent = "✅ " + name.substring(0, 18);
+    badgeMat.style.display = "block";
+  }
 }
 
 function clearUpload() {
-  uploadedText = ""; uploadedName = "";
-  document.getElementById("uploadPreview").style.display = "none";
+  uploadedText = "";
+  uploadedName = "";
+  uploadedIsText = false;
+  const prev = document.getElementById("uploadPreview");
+  if (prev) prev.style.display = "none";
   const badgeMat = document.getElementById("uploadedNameMat");
   if (badgeMat) badgeMat.style.display = "none";
   enableCorrigir(false);
@@ -354,10 +543,14 @@ function downloadPDF(content, kind) {
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = `ACFES_M23_Mat_${kind}_${Date.now()}.pdf`;
-    document.body.appendChild(a); a.click(); a.remove();
+    a.href = url;
+    a.download = `ACFES_M23_Mat_${kind}_${Date.now()}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-  });
+  })
+  .catch(() => alert("Erro de ligação ao gerar o PDF."));
 }
 
 /* ── PROGRESSO ── */
@@ -372,18 +565,23 @@ function renderProgresso() {
 
   const totals = sessionHistory.map(h => h.total);
   const best   = Math.max(...totals);
-  const avg    = (totals.reduce((a,b)=>a+b,0)/totals.length).toFixed(1);
-  const trend  = totals.length >= 2 ? (totals[totals.length-1] >= totals[totals.length-2] ? "📈 A subir" : "📉 A baixar") : "—";
+  const avg    = (totals.reduce((a, b) => a + b, 0) / totals.length).toFixed(1);
+  const trend  = totals.length >= 2
+    ? (totals[totals.length - 1] >= totals[totals.length - 2] ? "📈 A subir" : "📉 A baixar")
+    : "—";
 
   let html = "";
 
   if (totals.length >= 2) {
-    const W=280, H=90, pad=22;
-    const minV=Math.max(0,Math.min(...totals)-2), maxV=Math.min(20,Math.max(...totals)+2);
-    const sx = i => pad + (i/(totals.length-1))*(W-pad*2);
-    const sy = v => H-pad-((v-minV)/(maxV-minV||1))*(H-pad*2);
-    const pts = totals.map((v,i) => `${sx(i)},${sy(v)}`).join(" ");
-    const area = `M${sx(0)},${sy(totals[0])} ${totals.slice(1).map((v,i)=>`L${sx(i+1)},${sy(v)}`).join(" ")} L${sx(totals.length-1)},${H-pad} L${sx(0)},${H-pad} Z`;
+    const W = 280, H = 90, pad = 22;
+    const minV = Math.max(0, Math.min(...totals) - 2);
+    const maxV = Math.min(20, Math.max(...totals) + 2);
+    const sx = i => pad + (i / (totals.length - 1)) * (W - pad * 2);
+    const sy = v => H - pad - ((v - minV) / (maxV - minV || 1)) * (H - pad * 2);
+    const pts = totals.map((v, i) => `${sx(i)},${sy(v)}`).join(" ");
+    const area = `M${sx(0)},${sy(totals[0])} ${totals.slice(1).map((v, i) => `L${sx(i + 1)},${sy(v)}`).join(" ")} L${sx(totals.length - 1)},${H - pad} L${sx(0)},${H - pad} Z`;
+    const gridTicks = [0, 5, 10, 15, 20].filter(v => v >= minV && v <= maxV);
+
     html += `<div class="chart-wrap">
       <div style="font-size:10px;color:var(--text-faint);font-weight:700;letter-spacing:1px;margin-bottom:12px;font-family:sans-serif">EVOLUÇÃO DAS NOTAS</div>
       <svg width="${W}" height="${H}" style="overflow:visible">
@@ -391,13 +589,13 @@ function renderProgresso() {
           <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.3"/>
           <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
         </linearGradient></defs>
-        ${[0,5,10,15,20].filter(v=>v>=minV-1&&v<=maxV+1).map(v=>`
-          <line x1="${pad}" y1="${sy(v)}" x2="${W-pad}" y2="${sy(v)}" stroke="#ffffff10" stroke-width="1"/>
-          <text x="${pad-4}" y="${sy(v)+3.5}" font-size="9" fill="#ffffff44" text-anchor="end">${v}</text>
+        ${gridTicks.map(v => `
+          <line x1="${pad}" y1="${sy(v)}" x2="${W - pad}" y2="${sy(v)}" stroke="#ffffff10" stroke-width="1"/>
+          <text x="${pad - 4}" y="${sy(v) + 3.5}" font-size="9" fill="#ffffff44" text-anchor="end">${v}</text>
         `).join("")}
         <path d="${area}" fill="url(#cg)"/>
         <polyline points="${pts}" fill="none" stroke="#22d3ee" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-        ${totals.map((v,i)=>`<circle cx="${sx(i)}" cy="${sy(v)}" r="4" fill="#22d3ee" stroke="#07101e" stroke-width="2"/>`).join("")}
+        ${totals.map((v, i) => `<circle cx="${sx(i)}" cy="${sy(v)}" r="4" fill="#22d3ee" stroke="#07101e" stroke-width="2"/>`).join("")}
       </svg>
     </div>`;
   }
@@ -413,14 +611,14 @@ function renderProgresso() {
     const cls = h.pct >= 70 ? "score-ok" : h.pct >= 50 ? "score-med" : "score-bad";
     html += `<div class="hist-item">
       <div>
-        <div class="hist-date">${h.date} · Sessão #${sessionHistory.length - i}</div>
+        <div class="hist-date">${escapeHtml(h.date)} · Sessão #${sessionHistory.length - i}</div>
         <div class="hist-topic">📐 Matemática</div>
       </div>
       <div class="hist-score ${cls}">${h.total}<span style="font-size:11px;opacity:.6">/20</span></div>
     </div>`;
   });
 
-  html += `<button onclick="clearHistory()" style="margin-top:8px;background:none;border:1px solid #7f1d1d;color:#f87171;border-radius:8px;padding:6px 16px;cursor:pointer;font-size:11px;font-family:sans-serif">🗑 Apagar histórico</button>`;
+  html += `<button type="button" onclick="clearHistory()" style="margin-top:8px;background:none;border:1px solid #7f1d1d;color:#f87171;border-radius:8px;padding:6px 16px;cursor:pointer;font-size:11px;font-family:sans-serif">🗑 Apagar histórico</button>`;
   container.innerHTML = html;
 }
 
@@ -437,15 +635,15 @@ const PROGRAMA = {
   exam: [
     { label: "Parte A", desc: "6 × Escolha múltipla (A-E)\n1,5 valores cada = 9 valores\nSem desenvolvimento necessário", color: "#7c3aed" },
     { label: "Parte B", desc: "Desenvolvimento obrigatório\nJustificação em todos os passos\n= 11 valores (Q3: só 1 de 2 alíneas)", color: "#0e7490" },
-    { label: "Duração", desc: "2 horas exactas\nSEM calculadora permitida\nTinta azul ou preta", color: "#b45309" },
+    { label: "Duração", desc: "2 horas exatas\nSEM calculadora permitida\nTinta azul ou preta", color: "#b45309" },
     { label: "Total", desc: "20 valores (200 pontos)\nSem calculadora!\nManuais 10.º, 11.º e 12.º anos", color: "#15803d" },
   ],
   topics: [
-    { title: "A. Estatística Descritiva", color: "#0e7490", chips: ["Médias, moda, mediana","Frequências relativas e acumuladas","Gráficos de barras","Variância e desvio padrão"] },
-    { title: "B. Combinatória e Probabilidades", color: "#7c3aed", chips: ["Cálculo combinatório","Permutações e arranjos","Combinações C(n,k)","Probabilidade clássica","Definição axiomática"] },
-    { title: "C. Funções (1)", color: "#b45309", chips: ["Função linear","Função módulo","Função quadrática","Funções polinomiais","Funções trigonométricas"] },
-    { title: "D. Sucessões", color: "#15803d", chips: ["Definição e noções gerais","Monotonia e limitação","Limites de sucessões","Progressões aritméticas","Progressões geométricas"] },
-    { title: "E. Funções (2)", color: "#be123c", chips: ["Função exponencial","Função logarítmica","Funções racionais","Limites de funções","Derivadas — regras","Derivadas laterais"] },
+    { title: "A. Estatística Descritiva", color: "#0e7490", chips: ["Médias, moda, mediana", "Frequências relativas e acumuladas", "Gráficos de barras", "Variância e desvio padrão"] },
+    { title: "B. Combinatória e Probabilidades", color: "#7c3aed", chips: ["Cálculo combinatório", "Permutações e arranjos", "Combinações C(n,k)", "Probabilidade clássica", "Definição axiomática"] },
+    { title: "C. Funções (1)", color: "#b45309", chips: ["Função linear", "Função módulo", "Função quadrática", "Funções polinomiais", "Funções trigonométricas"] },
+    { title: "D. Sucessões", color: "#15803d", chips: ["Definição e noções gerais", "Monotonia e limitação", "Limites de sucessões", "Progressões aritméticas", "Progressões geométricas"] },
+    { title: "E. Funções (2)", color: "#be123c", chips: ["Função exponencial", "Função logarítmica", "Funções racionais", "Limites de funções", "Derivadas — regras", "Derivadas laterais"] },
   ],
 };
 
@@ -453,30 +651,63 @@ function renderPrograma() {
   const container = document.getElementById("programaContent");
   if (!container) return;
 
-  let html = `<h2 class="tab-title">${PROGRAMA.title}</h2>`;
+  container.innerHTML = "";
 
-  html += `<div class="exam-grid">`;
+  const heading = document.createElement("h2");
+  heading.className = "tab-title";
+  heading.textContent = PROGRAMA.title;
+  container.appendChild(heading);
+
+  const examGrid = document.createElement("div");
+  examGrid.className = "exam-grid";
   PROGRAMA.exam.forEach(c => {
-    html += `<div class="exam-card" style="background:${c.color}11;border:1px solid ${c.color}44">
-      <div class="exam-card-title" style="color:${c.color}">${c.label}</div>
-      <div class="exam-card-body">${c.desc}</div>
-    </div>`;
+    const card = document.createElement("div");
+    card.className = "exam-card";
+    card.style.background = `${c.color}11`;
+    card.style.border = `1px solid ${c.color}44`;
+
+    const t = document.createElement("div");
+    t.className = "exam-card-title";
+    t.style.color = c.color;
+    t.textContent = c.label;
+
+    const b = document.createElement("div");
+    b.className = "exam-card-body";
+    b.textContent = c.desc;
+
+    card.appendChild(t);
+    card.appendChild(b);
+    examGrid.appendChild(card);
   });
-  html += `</div>`;
+  container.appendChild(examGrid);
 
   PROGRAMA.topics.forEach(t => {
-    html += `<div class="prog-section" style="border-color:${t.color}33">
-      <div class="prog-title" style="color:${t.color}">${t.title}</div>
-      <div class="prog-chips">`;
-    t.chips.forEach(chip => {
-      html += `<button class="prog-chip" style="border-color:${t.color}55;color:${t.color}cc"
-        onclick="sendMessage('Explica-me: ${chip.replace(/'/g,"\\'")} — conceito + exemplo resolvido + exercício para praticar.')"
-        title="Clica para iniciar aula sobre este tema">
-        ${chip}
-      </button>`;
-    });
-    html += `</div></div>`;
-  });
+    const section = document.createElement("div");
+    section.className = "prog-section";
+    section.style.borderColor = `${t.color}33`;
 
-  container.innerHTML = html;
+    const title = document.createElement("div");
+    title.className = "prog-title";
+    title.style.color = t.color;
+    title.textContent = t.title;
+
+    const chipsWrap = document.createElement("div");
+    chipsWrap.className = "prog-chips";
+
+    t.chips.forEach(chip => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "prog-chip";
+      btn.style.borderColor = `${t.color}55`;
+      btn.style.color = `${t.color}cc`;
+      btn.title = "Clica para iniciar aula sobre este tema";
+      btn.textContent = chip;
+      btn.onclick = () => sendMessage(`Explica-me: ${chip} — conceito + exemplo resolvido + exercício para praticar.`);
+      chipsWrap.appendChild(btn);
+    });
+
+    section.appendChild(title);
+    section.appendChild(chipsWrap);
+    container.appendChild(section);
+  });
 }

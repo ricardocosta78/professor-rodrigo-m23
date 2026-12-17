@@ -13,6 +13,7 @@
 <!-- ── TOPBAR ── -->
 <header class="topbar">
   <div class="topbar-left">
+    <button type="button" class="menu-toggle" id="menuToggle" onclick="toggleSidebar()" aria-label="Abrir ou fechar menu">☰</button>
     <div class="prof-avatar" id="profAvatar">
       <span>🧮</span>
       <div class="speaking-dot" id="speakingDot"></div>
@@ -25,65 +26,72 @@
 
   <!-- Tabs -->
   <nav class="tabs">
-    <button class="tab active" onclick="setTab('aula')">💬 Aula</button>
-    <button class="tab" onclick="setTab('progresso')">📊 Progresso</button>
-    <button class="tab" onclick="setTab('programa')">📋 Programa</button>
+    <button type="button" class="tab active" data-tab="aula" onclick="setTab('aula')">💬 Aula</button>
+    <button type="button" class="tab" data-tab="progresso" onclick="setTab('progresso')">📊 Progresso</button>
+    <button type="button" class="tab" data-tab="programa" onclick="setTab('programa')">📋 Programa</button>
+    <button type="button" class="tab tab-reset" onclick="resetConversation()" title="Limpar conversa atual e começar de novo">🔄 Nova</button>
   </nav>
 </header>
 
 <!-- ── BODY ── -->
 <div class="body-wrap">
 
+  <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="closeSidebar()"></div>
+
   <!-- SIDEBAR -->
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar">
 
     <!-- Voz -->
     <div class="side-section-label">VOZ DO PROFESSOR</div>
     <div class="voice-select-wrap">
-      <select id="voiceSelect" onchange="saveVoice(this.value)">
+      <select id="voiceSelect" onchange="saveVoice(this.value)" aria-label="Selecionar voz do professor">
         {% for key, v in voices.items() %}
         <option value="{{ key }}">{{ v.label }}</option>
         {% endfor %}
       </select>
     </div>
     <div class="voice-test-row">
-      <button class="btn-small btn-blue" onclick="testVoice()">🔊 Testar voz</button>
-      <button class="btn-small btn-grey" onclick="stopAudio()">⏹ Parar</button>
+      <button type="button" class="btn-small btn-blue" onclick="testVoice()">🔊 Testar voz</button>
+      <button type="button" class="btn-small btn-grey" onclick="stopAudio()">⏹ Parar</button>
     </div>
+    <label class="auto-voice-toggle">
+      <input type="checkbox" id="autoVoiceToggle" onchange="saveAutoVoice(this.checked)">
+      <span>Ler respostas automaticamente</span>
+    </label>
 
     <div class="side-divider"></div>
 
     <!-- Acções Matemática -->
     <div id="sideMat">
       <div class="side-section-label">MATEMÁTICA</div>
-      <button class="side-btn" onclick="quickAction('dicas_mat')">💡 Dicas do Exame</button>
-      <button class="side-btn btn-accent-mat" onclick="quickAction('gerar_prova_mat')">📝 Gerar Prova-Modelo</button>
+      <button type="button" class="side-btn" onclick="quickAction('dicas_mat')">💡 Dicas do Exame</button>
+      <button type="button" class="side-btn btn-accent-mat" onclick="quickAction('gerar_prova_mat')">📝 Gerar Prova-Modelo</button>
 
       <div class="side-section-label" style="margin-top:10px">TEMAS</div>
-      <button class="side-btn topic-btn" onclick="quickAction('tema_estatistica')">📊 A. Estatística</button>
-      <button class="side-btn topic-btn" onclick="quickAction('tema_combinatoria')">🎲 B. Combinatória</button>
-      <button class="side-btn topic-btn" onclick="quickAction('tema_funcoes1')">📈 C. Funções (1)</button>
-      <button class="side-btn topic-btn" onclick="quickAction('tema_sucessoes')">🔢 D. Sucessões</button>
-      <button class="side-btn topic-btn" onclick="quickAction('tema_funcoes2')">∂ E. Funções (2)</button>
+      <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_estatistica')">📊 A. Estatística</button>
+      <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_combinatoria')">🎲 B. Combinatória</button>
+      <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_funcoes1')">📈 C. Funções (1)</button>
+      <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_sucessoes')">🔢 D. Sucessões</button>
+      <button type="button" class="side-btn topic-btn" onclick="quickAction('tema_funcoes2')">∂ E. Funções (2)</button>
 
       <div class="side-divider"></div>
       <div class="side-section-label">AULAS RÁPIDAS</div>
-      <button class="side-btn lesson-btn" onclick="quickLesson('media_moda_mediana')">Média, Moda e Mediana</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('frequencias')">Frequências e Gráficos</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('combinacoes')">Combinações C(n,k)</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('probabilidade')">Probabilidade Clássica</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('funcao_linear')">Função Linear</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('funcao_quadratica')">Função Quadrática</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('logaritmos')">Função Logarítmica</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('derivadas')">Derivadas — Regras</button>
-      <button class="side-btn lesson-btn" onclick="quickLesson('limites_sucessoes')">Limites de Sucessões</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('media_moda_mediana')">Média, Moda e Mediana</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('frequencias')">Frequências e Gráficos</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('combinacoes')">Combinações C(n,k)</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('probabilidade')">Probabilidade Clássica</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('funcao_linear')">Função Linear</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('funcao_quadratica')">Função Quadrática</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('logaritmos')">Função Logarítmica</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('derivadas')">Derivadas — Regras</button>
+      <button type="button" class="side-btn lesson-btn" onclick="quickLesson('limites_sucessoes')">Limites de Sucessões</button>
 
       <div class="side-divider"></div>
       <div class="side-section-label">CORRIGIR RESOLUÇÃO</div>
       <label class="upload-btn" for="fileUploadMat">📤 Carregar ficheiro</label>
-      <input type="file" id="fileUploadMat" accept=".txt,.pdf,.png,.jpg" onchange="handleFileUpload(this)" style="display:none">
+      <input type="file" id="fileUploadMat" accept=".txt,.pdf,.png,.jpg,.jpeg" onchange="handleFileUpload(this)" style="display:none">
       <div id="uploadedNameMat" class="uploaded-badge" style="display:none"></div>
-      <button class="side-btn btn-accent-green" id="btnCorrigirMat" onclick="submitCorrection()" disabled>🔍 Enviar para Correção</button>
+      <button type="button" class="side-btn btn-accent-green" id="btnCorrigirMat" onclick="submitCorrection()" disabled>🔍 Enviar para Correção</button>
     </div>
 
   </aside>
@@ -101,16 +109,16 @@
       <div class="input-wrap">
         <div class="upload-preview" id="uploadPreview" style="display:none">
           <span id="uploadPreviewName"></span>
-          <button onclick="clearUpload()" class="clear-btn">✕</button>
+          <button type="button" onclick="clearUpload()" class="clear-btn" aria-label="Remover ficheiro">✕</button>
         </div>
         <div class="input-row">
           <textarea id="userInput" placeholder="Escreve aqui a tua resposta, pergunta, ou resolução para corrigir… (Ctrl+Enter para enviar)"
                     onkeydown="handleKey(event)"></textarea>
           <div class="input-actions">
-            <button class="btn-send" id="btnSend" onclick="sendMessage()">➤</button>
+            <button type="button" class="btn-send" id="btnSend" onclick="sendMessage()" aria-label="Enviar mensagem">➤</button>
           </div>
         </div>
-        <div class="input-hint">Ctrl+Enter para enviar · A voz lê automaticamente as respostas do professor</div>
+        <div class="input-hint" id="inputHint">Ctrl+Enter para enviar · A voz lê automaticamente as respostas do professor</div>
       </div>
     </div>
 
